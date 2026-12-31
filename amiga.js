@@ -118,6 +118,22 @@ const Amiga = (() => {
       if (!view || red || !get(view + 4, 2)) none = false; else none = true;
       return first || 0;
     };
+    // ---- for a quick friendly: the screens on the way to one, by what they say and which they are
+    const SQUAD = 0x00c426f0, KICK = 0xc4f300, TEAMS = [0xc10182, 0xc1020c];     // "Play friendly"; as in scene.js
+    const text = (a, most = 24) => { let s = ""; if (a > 0x400 && a < 0x100000 || a >= SLOW && a < SLOW + 0x80000) for (let c; s.length < most && (c = get(a++, 1)) > 31 && c < 127;) s += String.fromCharCode(c); return s; };
+    me.label = (e) => inMenu() && e ? text(get(e + 38, 4)) : "";
+    const find = (f) => { for (let n = get(MENU + 16, 2), e = MENU + 22; n > 0; --n, e += 56) if (!get(e + 4, 2) && f(e)) return e; return 0; };
+    me.screen = () => !inMenu() ? "" : get(OPEN, 4) === MAIN ? "main" : get(OPEN, 4) === SQUAD ? "squad" : find((e) => get(e + 38, 4) === KICK) ? "friendly" : "other";
+    me.ok = () => inMenu() ? find((e) => get(e + 42, 4) && text(get(e + 38, 4)) === "OK") : 0;
+    // The two teams of the match that is on: [{ name, who }], who: 0 the computer.
+    me.teams = () => {
+      if (!me.found) return null;
+      me.at();
+      if (get(TEAMS[0], 4) !== TEAMS[1] || get(TEAMS[1], 4) !== TEAMS[0]) return null;
+      const got = TEAMS.map((t) => ({ name: text(get(t + 10, 4) + 20, 17).toLowerCase().replace(/(^|[^a-z'])[a-z]/g, (c) => c.toUpperCase()), who: get(t + 4, 2) }));
+      if (got[1].who && !got[0].who) got.reverse();                               // the player's own first
+      return got.every((t) => t.name) ? got : null;
+    };
     me.choose = (e) => { if (inMenu()) put(MENU + 12, e); };
     Object.defineProperty(me, "menu", { get: inMenu });
 

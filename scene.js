@@ -10,6 +10,7 @@ const Scene = (() => {
   const SLOW = 0xc00000;
   const MAP = 0x59ed6, COLOURS = 0x2c1ae;               // 42 x 55 tiles of 16 x 16; the copper's colours
   const SPRITES = 0xc1de26, GRAPHICS = 0xc5111e, CAMERA_X = 0xc0dfda, CAMERA_Y = 0xc0dfde;
+  const TEAMS = [0xc10182, 0xc1020c];                  // +0 the other team, +4 its player (0: the computer), +32 the man under control
   const BALL = 0xc1ca08, BALL_SHADOW = 0xc1ca76;
 
   // u8: the emulator's memory. slow, chip: where the Amiga's is in it.
@@ -65,7 +66,9 @@ const Scene = (() => {
       list.sort((a, b) => Math.floor(a.y) - Math.floor(b.y) || a.i - b.i);
       const colours = new Uint16Array(16);
       for (let i = 0; i < 16; ++i) colours[i] = word(COLOURS + 2 + 4 * i) & 0xfff;
-      return { n, x: fixed(CAMERA_X), y: fixed(CAMERA_Y), list, colours };
+      const own = [];                                    // the men the players control now
+      if (long(TEAMS[0]) === TEAMS[1] && long(TEAMS[1]) === TEAMS[0]) for (const t of TEAMS) { const who = word(t + 4); if (who === 1 || who === 2) own.push({ who, p: long(t + 32) }); }
+      return { n, x: fixed(CAMERA_X), y: fixed(CAMERA_Y), list, colours, own };
     }
 
     // ---- sprites, unpacked: kept for as long as their pictures are the same

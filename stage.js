@@ -4,6 +4,7 @@
 const Stage = (() => {
   const { W, H, PW, PH, BALL } = Scene, FRAME = 20.05;     // milliseconds to one picture of the Amiga's
   const MEN = 0xc1cc2e, LAST = 0xc1d534, FLOATING = 5000;  // the score and such "fly" far above the ground
+  const LIMBS = 3;                                         // steps a player takes from one of his pictures to the next, in Enhanced
   const between = (a, b, t) => a + (b - a) * t;
 
   function create(view, at) {
@@ -73,17 +74,28 @@ const Stage = (() => {
       if (i >= ring.length - 1) { i = ring.length - 1; t = 0; }
       const a = ring[i], b = ring[Math.min(i + 1, ring.length - 1)], v = s.view(o);
       const whole = o.look === 0, q = whole ? Math.floor : (x) => x;
-      const jump = Math.abs(a.x - b.x) > 24 || Math.abs(a.y - b.y) > 24;
+      const up = o.height > o.width, jump = Math.abs(a.x - b.x) > 24 || Math.abs(a.y - b.y) > 24;
       const to = new Map(jump ? [] : b.list.map((e) => [e.p, e]));
       const cx = q(jump ? a.x : between(a.x, b.x, t)), cy = q(jump ? a.y : between(a.y, b.y, t));
       const limit = (x, size, all) => size >= all ? (all - size) / 2 : Math.max(0, Math.min(all - size, x));
       const x = o.wide ? limit(cx + W / 2 - v.vw / 2, v.vw, PW) : cx, y = o.wide ? limit(cy + H / 2 - v.vh * v.centre, v.vh, PH) : cy;
-      const list = [];
+      const list = [], may = ((left) => () => left-- > 0)(1);       // one new set of limbs to a picture, so that none comes late
+      // In Enhanced a player's limbs move on evenly from the picture he had to the one he has.
+      const limbs = (e) => {
+        for (let j = i, now = e; j > 0 && i + t - j < LIMBS; --j) {
+          const was = ring[j - 1].list.find((o) => o.p === e.p);
+          if (!was || Math.abs(was.x - now.x) > 8 || Math.abs(was.y - now.y) > 8) return e;
+          if (was.pic.k !== e.pic.k) return Morph.between(was, e, (i + t - j) / LIMBS, may) || e;
+          now = was;
+        }
+        return e;
+      };
       for (const e of a.list) {
         const hud = e.z > FLOATING;
         if (hud) { list.push({ pic: e.pic, hud, x: Math.floor(e.x) - e.ox - Math.floor(a.x), y: Math.floor(e.y) - e.oy - Math.floor(a.y) - Math.floor(e.z) }); continue; }
         const f = to.get(e.p) || e, far = Math.abs(f.x - e.x) > 24 || Math.abs(f.y - e.y) > 24, u = far ? 0 : t;
-        list.push({ p: e.p, pic: e.pic, ox: e.ox, oy: e.oy, x: q(between(e.x, f.x, u)), y: q(between(e.y, f.y, u)), z: q(between(e.z, f.z, u)), man: e.p >= MEN && e.p <= LAST });
+        const man = e.p >= MEN && e.p <= LAST, as = man && o.look === 2 && o.smooth ? limbs(e) : e;
+        list.push({ p: e.p, pic: as.pic, ox: as.ox, oy: as.oy, x: q(between(e.x, f.x, u)), y: q(between(e.y, f.y, u)), z: q(between(e.z, f.z, u)), man });
       }
       // A quick ball draws a streak of light behind it.
       const trail = [];
@@ -100,7 +112,20 @@ const Stage = (() => {
           q0 = q1;
         }
       }
-      view.match(scene, { x, y, sx: v.sx, sy: v.sy, left: v.left, top: v.top, w: v.w, h: v.h, list, trail, hud: v.hud }, a.colours, o.look);
+      // A ring under the man you control; and where he or the ball is, when that is off the screen.
+      const marks = [], arrows = [];
+      if (o.mark) {
+        const edge = (e, z, who) => {
+          const l = 10 + (up ? 0 : o.side / v.sx), t0 = 10 + (up ? o.top / v.sy : 0), r = v.vw - l, d = v.vh - 10, px = e.x - x, py = e.y - z - y;
+          if (px > -3 && px < v.vw + 3 && py > -3 && py < v.vh + 6) return;
+          const ax = Math.max(l, Math.min(r, px)), ay = Math.max(t0, Math.min(d, py));
+          arrows.push([ax + x, ay + y, Math.atan2(py - ay, px - ax), who]);
+        };
+        for (const { who, p } of a.own) { const e = list.find((e) => e.p === p); if (e) { marks.push([e.x, e.y, who]); edge(e, 6, who); } }
+        const ball = list.find((e) => e.p === BALL);
+        if (ball) edge(ball, ball.z, 0);
+      }
+      view.match(scene, { x, y, sx: v.sx, sy: v.sy, left: v.left, top: v.top, w: v.w, h: v.h, list, trail, marks, arrows, hud: v.hud }, a.colours, o.look);
       return true;
     };
     return s;

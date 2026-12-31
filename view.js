@@ -6,7 +6,7 @@
 // The edge smoothing (xBR) in screen.js is from the Xenon 2 web player, GPL-3.0.
 "use strict";
 const View = (() => {
-  const { PW, PH } = Scene, ATLAS = 2048;
+  const { PW, PH } = Scene, ATLAS = 2048, TALL = 4096;
   const ASPECT = 16 / 15;                                // a PAL television's pixels are a little wide
 
   // ---- xBR for one small picture with see-through parts, twice the size each time
@@ -132,7 +132,8 @@ void main() {
   kind = how;
   gl_Position = vec4(spot.x * 2.0 - 1.0, 1.0 - spot.y * 2.0, 0.0, 1.0);
 }`;
-  // kind: 0 the ground, 1 a sprite, 2 a shadow cast by one, 3 the plain picture, 4 the ball's trail or light, 5 the score and such.
+  // kind: 0 the ground, 1 a sprite, 2 a shadow cast by one, 3 the plain picture, 4 the ball's trail or light, 5 the score and such,
+  // 6 the ring under your man, 7 an arrow to what is off the screen (how.y: whose, how.w: which way).
   const PAINT = `#version 300 es
 precision highp float;
 uniform sampler2D image;
@@ -156,6 +157,20 @@ void main() {
   if (k == 4) {
     float d = length((uv - 0.5) * 2.0);
     color = vec4(1.0, 1.0, 0.94, 0.0) * kind.y * pow(max(0.0, 1.0 - d), 1.6);
+    return;
+  }
+  if (k >= 6) {
+    vec2 d = (uv - 0.5) * 2.0;
+    vec3 own = kind.y < 0.5 ? vec3(1.0) : kind.y < 1.5 ? vec3(1.0, 0.88, 0.10) : vec3(0.25, 0.92, 1.0);
+    float px = max(fwidth(d.x), fwidth(d.y)), in0, in1;
+    if (k == 6) { float r = abs(length(d) - 0.72); in0 = r - 0.12; in1 = r - 0.24; }
+    else {
+      d = mat2(cos(kind.w), -sin(kind.w), sin(kind.w), cos(kind.w)) * d;
+      float r = max(abs(d.y) * 0.92 + d.x * 0.38 - 0.30, -d.x - abs(d.y) * 0.6 - 0.18);
+      in0 = r; in1 = r - 0.10;
+    }
+    float a = 1.0 - smoothstep(-px, px, in0), b = (1.0 - smoothstep(-px, px, in1)) * 0.55;
+    color = vec4(own * a, max(a, b)) * (k == 6 ? 0.92 : 1.0);
     return;
   }
   if (k == 2) {
@@ -232,7 +247,7 @@ void main() {
       gl.bindBuffer(gl.ARRAY_BUFFER, box);
       for (let i = 0; i < 3; ++i) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i * 16); gl.vertexAttribDivisor(i, 1); }
       atlas = { t: texture(true), made: new Map(), x: 0, y: 0, row: 0 };
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ATLAS, ATLAS, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ATLAS, TALL, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       ground = { key: "", one: null, four: null };
       picture = null;
     }
@@ -309,10 +324,18 @@ void main() {
       if (c) return c;
       const k = look ? 4 : 1, w = (pic.w + 2) * k, h = (pic.h + 2) * k;
       if (atlas.x + w > ATLAS) { atlas.x = 0; atlas.y += atlas.row; atlas.row = 0; }
-      if (atlas.y + h > ATLAS) return null;
-      let px = new Uint32Array((pic.w + 2) * (pic.h + 2));
+      if (atlas.y + h > TALL) return null;
+      let px;
+      if (pic.double) {                                  // one of those in between, already twice the size
+        const W = (pic.w + 2) * 2;
+        px = new Uint32Array(W * (pic.h + 2) * 2);
+        for (let y = 0; y < pic.h * 2; ++y) for (let x = 0; x < pic.w * 2; ++x) px[(y + 2) * W + x + 2] = pal[pic.px[y * pic.w * 2 + x]];
+        px = twice(px, W, (pic.h + 2) * 2);
+      } else {
+      px = new Uint32Array((pic.w + 2) * (pic.h + 2));
       for (let y = 0; y < pic.h; ++y) for (let x = 0; x < pic.w; ++x) px[(y + 1) * (pic.w + 2) + x + 1] = pal[pic.px[y * pic.w + x]];
       if (look) px = twice(twice(px, pic.w + 2, pic.h + 2), (pic.w + 2) * 2, (pic.h + 2) * 2);
+      }
       gl.bindTexture(gl.TEXTURE_2D, atlas.t);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, atlas.x, atlas.y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(px.buffer));
       c = { x: atlas.x, y: atlas.y, w, h };
@@ -370,7 +393,9 @@ void main() {
         });
         for (const [x, y, s] of f.trail) quad(X(x) - 4.2 * sx, Y(y) - 4.2 * sy, 8.4 * sx, 8.4 * sy, 0, 0, 1, 1, 4, s, 0, 0);
       }
+      for (const [x, y, who] of f.marks) quad(X(x) - 8.5 * sx, Y(y) - 5.2 * sy, 17 * sx, 10.4 * sy, 0, 0, 1, 1, 6, who, 0, 0);
       f.list.forEach((o, i) => { if (!o.hud) put(o, cells[i], 1); });
+      for (const [x, y, turn, who] of f.arrows) quad(X(x) - 8 * sy, Y(y) - 8 * sy, 16 * sy, 16 * sy, 0, 0, 1, 1, 7, who, 0, turn);
       flush(atlas.t, sy / q, look);
       gl.disable(gl.SCISSOR_TEST);
       const [hx, hy, hs] = f.hud;

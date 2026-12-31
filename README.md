@@ -12,7 +12,7 @@ A web page that plays the Amiga version of Sensible World of Soccer on iPhone an
 |---|---|---|
 | Classic | the Amiga's pixels and colours | 50 pictures a second, as made |
 | HD | everything redrawn at 4 times the detail (xBR), original colours | as smooth as the screen |
-| Enhanced | HD with real grass, floodlights, soft shadows and richer colours | as smooth as the screen |
+| Enhanced | HD with real grass, floodlights, soft shadows, richer colours, and drawings in between the players' own | as smooth as the screen |
 
 During a match the page draws the pitch and the players itself, from the game's own memory, so it can show more of the pitch than the Amiga did and move things by parts of a pixel. The game's speed is never changed: it takes its 50 steps a second in every mode.
 
@@ -21,6 +21,7 @@ During a match the page draws the pitch and the players itself, from the game's 
 - `flux.js`: `.scp` to disks the emulator takes. A track with special timing is kept pulse by pulse, so an original disk passes its own check.
 - `scene.js`: reads a match from the game's memory, and checks the reading against the real picture
 - `stage.js`: what is on the screen, and where things are between two steps
+- `morph.js`: a player's limbs between two of his drawings
 - `view.js`, `screen.js`: the drawing, in WebGL 2
 - `amiga.js`: the menus' buttons, for touch, and the career's bank balance
 - `app.js`, `files.js`: the page, the controls and the player's files
@@ -34,7 +35,9 @@ During a match the page draws the pitch and the players itself, from the game's 
 | Menus | touch the button | arrows and Fire | stick and Fire |
 | Pause | Pause | Escape | Start |
 
-The first team you choose is yours (blue, "Player"); the next ones are the computer's (red). Press a team again to change it.
+The first team you choose is yours (blue, "Player"); the next ones are the computer's (red). Press a team again to change it. A ring shows the man you control, and an arrow points to him or the ball when they are off the screen.
+
+Under Pause: the size, place and visibility of Fire, the feel of the stick and a left-handed layout; four saved places, and the one left for the last new start; and a quick friendly between the last two teams, which is on the start page too.
 
 Tried with an original Renegade release (disk 1 version 61, disk 2 version 60). Other versions may keep things elsewhere in memory; they then play with the Amiga's own picture.
 

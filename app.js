@@ -13,17 +13,22 @@ const App = (() => {
   const keep = (k, v) => store("readwrite", (s) => s.put(v, k));
   const kept = (k) => store("readonly", (s) => s.get(k)).catch(() => null);
   const drop = (k) => store("readwrite", (s) => s.delete(k)).catch(() => {});
-  let disks = [], place = null, recent = null;
+  // recent: where the game was left. quick: the last friendly, just before its kick-off. places: what is saved, without the states themselves.
+  let disks = [], recent = null, quick = null, places = [];
 
   // ---- the three looks
   const LOOKS = ["classic", "hd", "enhanced"], NAMES = { classic: "Classic", hd: "HD", enhanced: "Enhanced" };
   const NOTES = {
     classic: "The Amiga’s own pixels, colours and 50 pictures a second.",
     hd: "Four times the detail in the original colours, moving as smoothly as your screen can.",
-    enhanced: "HD with real grass, floodlights, soft shadows and richer colours.",
+    enhanced: "HD with real grass, floodlights, soft shadows, richer colours and smoother running.",
   };
   let look = LOOKS.includes(setting("look")) ? setting("look") : "enhanced";
-  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off";
+  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off";
+  // The controls as the player likes them: Fire's size, how clearly it shows, where it is; how far the stick goes; which hand.
+  const LIKES = { size: 100, show: 60, up: 0, side: 0, feel: 100, left: 0 };
+  let likes = { ...LIKES };
+  try { const got = JSON.parse(setting("likes") || "{}"); for (const k in LIKES) if (Number.isFinite(got[k])) likes[k] = got[k]; } catch {}
   function labels() {
     for (const b of document.querySelectorAll("[data-look]")) b.setAttribute("aria-pressed", b.dataset.look === look);
     for (const p of document.querySelectorAll(".lookNote")) p.textContent = NOTES[look];
@@ -32,6 +37,9 @@ const App = (() => {
     $("motion").disabled = look === "classic";
     $("wide").textContent = "View: " + (wide ? "whole screen" : "original");
     $("money").textContent = "Career money: " + (money ? "unlimited" : "normal");
+    $("mark").textContent = "Player marker: " + (mark ? "on" : "off");
+    $("quick").hidden = $("again").hidden = !quick;
+    if (quick) $("again").textContent = "Quick friendly: " + quick.title;
     $("sound").textContent = "Sound: " + (sound ? "on" : "off");
   }
   function setLook(l) { look = l; setting("look", l); pace.done = false; pace.ticks = pace.trial = 0; dirty = fresh = true; labels(); }
@@ -68,22 +76,28 @@ const App = (() => {
     if (money && !(n % 10)) amiga.money();
     if (n >= tapped.until && tapped.on) { tapped.on = false; held.tap = 0; send(); }
     // The first team picked is the player's: pressed once more, when Fire has been let go.
+    if (amiga.found && !(n % 5)) friendly(n);
     if (sent[0] & FIRE) up = n;
     if (amiga.found && !(n & 1)) mine = amiga.mine() || mine;
     if (mine && n - up > 8) { if (amiga.menu) choose(mine); mine = 0; }
   }
-  let shown = 0;
+  let shown = 0, wasMenu = -9999;
   function show(now) {
     if (!app.ready || view.lost || now === shown) return;           // once to each picture of the screen's
     shown = now;
     const up = box.h > box.w, k = Math.min(3, devicePixelRatio || 1) * detail, w = Math.round(box.w * k), h = Math.round(box.h * k);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
     const l = LOOKS.indexOf(look);
-    if (stage.show(now, { width: w, height: h, look: l, smooth, wide, top: box.top * k, side: box.side * k })) { ++app.stats.drawn; dirty = fresh = true; return; }
+    if (stage.show(now, { width: w, height: h, look: l, smooth, wide, mark, top: box.top * k, side: box.side * k })) { ++app.stats.drawn; dirty = fresh = true; return; }
     if (!dirty) return;
     // Menus and such: the whole picture, as large as it goes; upright, clear of the thumbs.
     const sy = Math.min(w / (W * View.ASPECT), (h - (up ? box.top * k : 0)) / H), pw = W * View.ASPECT * sy, ph = H * sy;
-    at = [(w - pw) / 2, up ? Math.max(box.top * k, h * 0.33 - ph / 2) : (h - ph) / 2, pw, ph];
+    if (amiga.menu) wasMenu = now;
+    if (up && now - wasMenu < 600) {
+      // Upright, a menu is made taller, for rows that a thumb can hit.
+      const from = box.top * k + 6 * k, tall = Math.max(1, Math.min(1.7, (h * 0.655 - from) / ph));
+      at = [(w - pw) / 2, from, pw, ph * tall];
+    } else at = [(w - pw) / 2, up ? Math.max(box.top * k, h * 0.33 - ph / 2) : (h - ph) / 2, pw, ph];
     view.plain(new Uint8Array(picture.buffer), W, H, at, l, fresh, amiga.menu);
     app.at = at.map((x) => x / k);
     ++app.stats.drawn;
@@ -151,6 +165,7 @@ const App = (() => {
     Object.assign(g.style, { left: x + "px", top: y + "px", right: "auto", bottom: "auto", width: w + "px", height: h + "px" });
     const pad = getComputedStyle($("safe"));
     box = { w, h, top: parseFloat(pad.paddingTop) || 0, side: Math.max(parseFloat(pad.paddingLeft) || 0, parseFloat(pad.paddingRight) || 0) };
+    placeFire();
     dirty = true;
   }
   const standalone = () => navigator.standalone || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
@@ -191,16 +206,27 @@ const App = (() => {
     const button = tapped.finger === null ? buttonAt(e) : 0;
     if (!button) return false;
     tapped.finger = e.pointerId; tapped.button = button;
-    amiga.choose(button);
+    amiga.choose(button); tip(e);
     return true;
   }
   addEventListener("pointermove", (e) => {
     if (e.pointerId !== tapped.finger) return;
     const button = buttonAt(e);
     if (button && button !== tapped.button) amiga.choose(tapped.button = button);
+    tip(e);
   });
-  addEventListener("pointerup", (e) => { if (e.pointerId === tapped.finger) { tapped.finger = null; if (app.ready && !app.paused) choose(tapped.button); } });
-  addEventListener("pointercancel", (e) => { if (e.pointerId === tapped.finger) tapped.finger = null; });
+  addEventListener("pointerup", (e) => { if (e.pointerId === tapped.finger) { tapped.finger = null; tip(); if (app.ready && !app.paused) choose(tapped.button); } });
+  addEventListener("pointercancel", (e) => { if (e.pointerId === tapped.finger) { tapped.finger = null; tip(); } });
+  // What the finger covers, said above it.
+  function tip(e) {
+    const words = e ? amiga.label(tapped.button) : "", t = $("tip");
+    t.hidden = words.length < 2;
+    if (t.hidden) return;
+    t.textContent = words;
+    const b = $("game").getBoundingClientRect(), w = t.offsetWidth / 2 + 6;
+    t.style.left = Math.max(w, Math.min(b.width - w, e.clientX - b.left)) + "px";
+    t.style.top = Math.max(box.top + 48, e.clientY - b.top - 34) + "px";
+  }
   function buttonAt(e) {
     if (!app.ready || stage.match || !app.at) return 0;
     const b = $("game").getBoundingClientRect(), [l, t, w, h] = app.at;
@@ -225,19 +251,19 @@ const App = (() => {
     send();
   }, 8);
   {
-    const zone = $("stick"), ring = $("ring"), REACH = 38, DEAD = 8;
+    const zone = $("stick"), ring = $("ring"), reach = () => 38 * 100 / likes.feel, DEAD = 8;
     let finger = null, cx = 0, cy = 0;
     $("steer").hidden = setting("steered") === "yes";
     const move = (e) => {
       let x = e.clientX - cx, y = e.clientY - cy;
-      const d = Math.hypot(x, y);
+      const d = Math.hypot(x, y), REACH = reach();
       // Pushed past its reach, the stick comes along, so turning back is quick.
       if (d > REACH) { cx += x * (1 - REACH / d); cy += y * (1 - REACH / d); x *= REACH / d; y *= REACH / d; }
       const b = zone.getBoundingClientRect();
       Object.assign(ring.style, { left: cx - b.left + "px", top: cy - b.top + "px" });
       ring.style.setProperty("--x", x + "px");
       ring.style.setProperty("--y", y + "px");
-      held.stick = ways(x, y, DEAD, held.stick);
+      held.stick = ways(x, y, DEAD * 100 / likes.feel, held.stick);
       if (held.stick && !$("steer").hidden) { $("steer").hidden = true; setting("steered", "yes"); }
       send();
     };
@@ -335,10 +361,10 @@ const App = (() => {
     if (sound) tellSound(false);
     hush?.pause();
     $("note").textContent = "";
-    $("load").disabled = !place;
+    sheet("main");
     $("menu").hidden = false;
-    recent = app.emu.gameManager.getState().slice();
-    keep("recent", { core: CORE, state: recent }).catch(() => {});     // the phone may close the page: go on from here next time
+    recent = here();
+    keep("recent", recent).catch(() => {});     // the phone may close the page: go on from here next time
     $("resume").focus({ preventScroll: true });
   }
   function resume() {
@@ -360,13 +386,120 @@ const App = (() => {
   toggle("sound", () => { sound = !sound; setting("sound", sound ? "on" : "off"); });
   $("pause").addEventListener("click", pause);
   $("resume").addEventListener("click", resume);
-  $("save").addEventListener("click", async () => {
-    place = app.emu.gameManager.getState().slice();
-    $("load").disabled = false;
-    try { await keep("place", place); $("note").textContent = "Saved on this device"; } catch { $("note").textContent = "Saved until you close this page: the browser would not store it"; }
-  });
-  $("load").addEventListener("click", () => { goTo(place); resume(); });
-  $("restart").addEventListener("click", () => { goTo(app.menu); resume(); });
+  toggle("mark", () => { mark = !mark; setting("mark", mark ? "on" : "off"); });
+  $("restart").addEventListener("click", async () => { await setAside(); goTo(app.menu); resume(); });
+  $("quick").addEventListener("click", async () => { await setAside(); goTo(quick.state); resume(); kickOff(); });
+
+  // The menu's pages: the main one, the saved places, the controls.
+  function sheet(name) {
+    for (const s of document.querySelectorAll("[data-sheet]")) s.hidden = s.dataset.sheet !== name;
+    $("menu").className = name;
+    if (name === "saves") list();
+  }
+  for (const b of document.querySelectorAll("[data-open]")) b.addEventListener("click", () => sheet(b.dataset.open));
+
+  // ---- saved places: four that you choose, and the last one that a new start would have lost
+  const SLOTS = 4, ASIDE = 4;
+  function here() {
+    const teams = amiga.teams(), small = document.createElement("canvas"), all = document.createElement("canvas");
+    all.width = W; all.height = H; small.width = 128; small.height = 102;
+    let pic = "";
+    try {
+      all.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(picture.buffer.slice(0)), W, H), 0, 0);
+      small.getContext("2d").drawImage(all, 0, 0, 128, 102);
+      pic = small.toDataURL("image/jpeg", 0.8);
+    } catch {}
+    const title = stage.match && teams ? teams.map((t) => t.name).join(" v ") : (amiga.balance() | 0) !== 0x55555555 && amiga.balance() ? "Career" : "Game menus";
+    return { core: CORE, state: app.emu.gameManager.getState().slice(), title, when: Date.now(), pic };
+  }
+  async function put(i, p) {
+    const { state, ...about } = p, before = places[i];
+    places[i] = about;
+    try { await keep("place" + i, state); await keep("places", places); return true; } catch { places[i] = before; return false; }
+  }
+  // Before the game starts afresh: where it was is kept, so that a career is never lost to a friendly.
+  const setAside = async () => { if (recent?.state && recent.title !== "Game menus") await put(ASIDE, recent); };
+  const when = (t) => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  function list() {
+    const rows = [];
+    for (let i = 0; i <= ASIDE; ++i) {
+      const p = places[i], old = p && p.core !== CORE, row = document.createElement("div"), pic = document.createElement(p?.pic ? "img" : "i"), words = document.createElement("p");
+      if (i === ASIDE && !p) continue;
+      row.className = "slot";
+      if (p?.pic) { pic.src = p.pic; pic.alt = ""; }
+      const b = document.createElement("b"), s = document.createElement("span");
+      b.textContent = p ? p.title : "Empty";
+      s.textContent = i === ASIDE ? "Kept before the last new start, " + when(p.when) : p ? when(p.when) : "Place " + (i + 1);
+      words.append(b, s);
+      row.append(pic, words);
+      const button = (text, f, off) => { const x = document.createElement("button"); x.textContent = text; x.disabled = !!off; x.addEventListener("click", () => f(x)); row.append(x); };
+      if (i < SLOTS) button("Save", async (x) => {
+        if (places[i] && !x.dataset.sure) { x.dataset.sure = 1; x.textContent = "Replace?"; return; }
+        x.disabled = true;
+        const ok = await put(i, recent);
+        list();
+        $("saved").textContent = ok ? "Saved in place " + (i + 1) : "The browser would not store it";
+      });
+      button("Open", async () => {
+        const state = await kept("place" + i);
+        if (!state) { $("saved").textContent = "This place can't be read any more"; return; }
+        goTo(state); resume();
+      }, !p || old);
+      rows.push(row);
+    }
+    $("slots").replaceChildren(...rows);
+    $("saved").textContent = "";
+  }
+
+  // ---- a quick friendly: the last one's two teams again, from the screen before its kick-off
+  let chosen = false, ready2 = null, asked = 0;        // chosen: on the way from the choice of teams to the line-up
+  function friendly(n) {
+    if (stage.match) {
+      if (ready2) {
+        const teams = amiga.teams();
+        if (!teams) return;
+        if (teams.some((t) => t.who)) { quick = { core: CORE, state: ready2, title: teams.map((t) => t.name).join(" v ") }; keep("quick", quick).catch(() => {}); labels(); }
+        ready2 = null;
+      }
+      asked = 0;
+      return;
+    }
+    const s = amiga.screen();
+    if (asked) {
+      if (s !== "squad") { if (n - asked > 400) asked = 0; return; }
+      if (n < asked) return;
+      const ok = amiga.ok();
+      if (ok) { asked = 0; choose(ok); }
+      return;
+    }
+    if (s === "friendly") { chosen = true; ready2 = null; }
+    else if (s === "main") { chosen = false; ready2 = null; }
+    else if (s === "squad" && chosen) { chosen = false; ready2 = app.emu.gameManager.getState().slice(); }
+  }
+  // A moment of its own each time, so that no two are the same match.
+  function kickOff() { chosen = false; ready2 = null; asked = app.emu.gameManager.getFrameNum() + 20 + Math.floor(Math.random() * 45); }
+
+  // ---- the controls, to taste
+  function placeFire() {
+    const g = $("game"), a = $("a"), up = box.h > box.w, half = box.w / 2, size = (up ? 112 : 92) * likes.size / 100, r = size / 2;
+    g.classList.toggle("left", !!likes.left);
+    // From the outer edge of its half, and from the bottom; clear of the two buttons there.
+    const pad = getComputedStyle($("safe")), edge = parseFloat(likes.left ? pad.paddingLeft : pad.paddingRight) || 0, foot = parseFloat(pad.paddingBottom) || 0;
+    const far = half - r - 4, low = up ? r + foot + 66 : r + Math.max(8, foot), high = box.h - r - (up ? box.top + 8 : 122);
+    let x = up ? half / 2 : r + Math.max(14, edge), y = up ? box.h * 0.34 - 56 : r + Math.max(20, foot);
+    x += likes.side / 100 * (half - size); y += likes.up / 100 * (box.h * 0.4);
+    x = Math.max(r + Math.max(4, edge), Math.min(far, x)); y = Math.max(low, Math.min(Math.max(low, high), y));
+    Object.assign(a.style, { width: size + "px", height: size + "px", fontSize: size / 5 + "px", top: "auto", bottom: y - r + "px", left: likes.left ? x - r + "px" : "auto", right: likes.left ? "auto" : x - r + "px", opacity: likes.show / 100 });
+  }
+  function likesShown() {
+    for (const i of document.querySelectorAll("[data-like]")) i.value = likes[i.dataset.like];
+    $("hand").textContent = likes.left ? "Fire on the left, stick on the right" : "Stick on the left, Fire on the right";
+    placeFire();
+  }
+  const like = (k, v) => { likes[k] = v; setting("likes", JSON.stringify(likes)); likesShown(); };
+  for (const i of document.querySelectorAll("[data-like]")) i.addEventListener("input", () => like(i.dataset.like, +i.value));
+  $("hand").addEventListener("click", () => like("left", likes.left ? 0 : 1));
+  $("usual").addEventListener("click", () => { likes = { ...LIKES }; like("left", 0); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 
   $("swap").addEventListener("click", () => { app.side = app.side ? 0 : 1; app.emu.gameManager.setCurrentDisk(app.side); $("note").textContent = "Disk " + (app.side + 1) + " is in the drive"; });
@@ -398,8 +531,9 @@ const App = (() => {
       const now = [one(1), one(2)].filter(Boolean);
       if (!now.length) throw new Error("That doesn't look like Sensible World of Soccer: this page needs its two Amiga disks.");
       disks = now;
-      recent = place = null;
-      for (const k of ["menu", "recent", "place"]) await drop(k);
+      recent = quick = null; places = [];
+      for (const k of ["menu", "recent", "quick", "places", "place", "place0", "place1", "place2", "place3", "place4"]) await drop(k);
+      labels();
       let stored = true;
       await keep("disks", disks).catch(() => { stored = false; });
       ready();
@@ -410,8 +544,9 @@ const App = (() => {
     e.target.value = "";
   });
   $("change").addEventListener("click", () => $("gameFile").click());
-  $("play").addEventListener("click", () => { if (both()) launch(true); else $("gameFile").click(); });
-  $("anew").addEventListener("click", () => launch(false));
+  $("play").addEventListener("click", () => { if (both()) launch(recent?.state); else $("gameFile").click(); });
+  $("anew").addEventListener("click", async () => { await setAside(); launch(null); });
+  $("again").addEventListener("click", async () => { if (!both()) return; await setAside(); await launch(quick.state, true); });
 
   // ---- the emulator
   const script = (src) => new Promise((yes, no) => { const s = document.createElement("script"); s.src = src; s.onload = yes; s.onerror = () => no(new Error("Could not load " + src + ".")); document.head.append(s); });
@@ -429,10 +564,10 @@ const App = (() => {
     return out;
   }
   const CORE = "puae-4";                                       // a saved place only fits the core that made it
-  async function launch(goOn) {
+  async function launch(from, friendlyToo) {
     problem();
     if (!view) return problem("This browser can't draw the game: it needs WebGL 2 (iOS 15 or newer).");
-    $("play").disabled = $("anew").disabled = true;
+    $("play").disabled = $("anew").disabled = $("again").disabled = true;
     listen();
     if (!standalone() && matchMedia("(pointer:coarse)").matches) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
     $("setup").hidden = true;
@@ -445,8 +580,7 @@ const App = (() => {
       // Blits are finished at once: the game unpacks files where it has just drawn, without waiting for the
       // drawing to end, and on this Amiga the two would otherwise meet and spoil the larger leagues.
       const options = { puae_immediate_blits: "immediate", puae_kickstart: "aros", puae_model: "A500", puae_chipmem_size: "2", puae_crop: "disabled", puae_video_resolution: "lores", puae_video_vresolution: "single", puae_video_aspect: "1:1", puae_floppy_speed: "100", puae_floppy_sound: "100", puae_floppy_multidrive: "disabled" };
-      const [wasm, menu, kept2] = await Promise.all([bytes("core/puae_libretro.wasm", 29117837), kept("menu"), kept("place")]);
-      place = kept2 || null;
+      const [wasm, menu] = await Promise.all([bytes("core/puae_libretro.wasm", 29117837), kept("menu")]);
       const css = document.createElement("link");
       css.rel = "stylesheet"; css.href = "ejs/emulator.css";
       document.head.append(css);
@@ -478,7 +612,7 @@ const App = (() => {
         emu.canvas.width = FW; emu.canvas.height = FH;
         gl = emu.canvas.getContext("webgl2") || emu.canvas.getContext("webgl");
         emu.setVolume(0);
-        boot(menu && menu.core === CORE ? menu.state : null, goOn && recent);
+        boot(menu && menu.core === CORE ? menu.state : null, from, friendlyToo);
       });
     } catch (e) { console.error(e); failed(e.message); }
   }
@@ -489,7 +623,7 @@ const App = (() => {
 
   // From power on to the main menu, as fast as it goes: once. After that the menu is kept, and comes at once.
   const LOGO = 4700, MENU = 9000, LIMIT = 20000;               // frames: the first logo; about when the menu is there; no longer than this
-  function boot(menu, last) {
+  function boot(menu, last, friendlyToo) {
     const gm = app.emu.gameManager;
     if (menu) {
       gm.loadState(menu);
@@ -497,10 +631,11 @@ const App = (() => {
       const t = setInterval(() => {
         if (Math.abs(gm.getFrameNum() - from) < 8) return;
         clearInterval(t);
-        if (!amiga.find()) { drop("menu"); return boot(null, last); }
+        if (!amiga.find()) { drop("menu"); return boot(null, last, friendlyToo); }
         app.side = 1;
         if (last) gm.loadState(last);
         play(menu);
+        if (friendlyToo) kickOff();
       }, 30);
       return;
     }
@@ -525,7 +660,10 @@ const App = (() => {
         if (amiga.find()) amiga.tidy();
         const state = gm.getState().slice();
         keep("menu", { core: CORE, state }).catch(() => {});
-        return play(state);
+        play(state);
+        if (last) gm.loadState(last);
+        if (friendlyToo) kickOff();
+        return;
       }
       // Another version of the disks, perhaps: hand it over as it is.
       if (n > LIMIT) { clearInterval(t); gm.toggleFastForward(0); if (down) press(false, n); $("swap").hidden = false; play(gm.getState().slice()); }
@@ -541,9 +679,16 @@ const App = (() => {
     fit();
   }
 
-  labels();
+  labels(); likesShown();
   $("home").hidden = !!standalone();
-  Promise.all([kept("disks"), kept("recent")]).then(([d, r]) => { if (d && !disks.length) { disks = d; recent = r && r.core === CORE ? r.state : null; ready(); } });
+  Promise.all([kept("disks"), kept("recent"), kept("quick"), kept("places"), kept("place")]).then(async ([d, r, q, p, one]) => {
+    if (!d || disks.length) return;
+    disks = d; places = p || [];
+    recent = r && r.core === CORE ? { title: "Where you were", when: Date.now(), pic: "", ...r } : null;
+    quick = q && q.core === CORE ? q : null;
+    if (one && !p && await put(0, { core: CORE, state: one, title: "Saved place", when: Date.now(), pic: "" })) drop("place");      // from before there were four
+    ready(); labels();
+  });
   if ("serviceWorker" in navigator && /^http/.test(location.protocol) && !/claude/.test(location.hostname)) navigator.serviceWorker.register("sw.js").catch(() => {});
   return Object.assign(app, { setLook, stage, amiga, view, held, get picture() { return picture; } });
 })();
