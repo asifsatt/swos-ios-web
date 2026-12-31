@@ -34,6 +34,8 @@ During a match the page draws the pitch and the players itself, from the game's 
 | Menus | touch the button | arrows and Fire | stick and Fire |
 | Pause | Pause | Escape | Start |
 
+The first team you choose is yours (blue, "Player"); the next ones are the computer's (red). Press a team again to change it.
+
 Tried with an original Renegade release (disk 1 version 61, disk 2 version 60). Other versions may keep things elsewhere in memory; they then play with the Amiga's own picture.
 
 ## Run it locally

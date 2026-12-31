@@ -55,6 +55,7 @@ const App = (() => {
     for (let y = 0; y < H; ++y) picture.set(rows.subarray((H - 1 - y) * W, (H - y) * W), y * W);
     for (let i = 0; i < W * H; ++i) if (picture[i] !== other[i]) { dirty = fresh = true; break; }
   }
+  let up = 0, mine = 0;
   // After each step of the emulator, however many there are to one picture of the phone's.
   function step() {
     if (!app.ready) return;
@@ -66,6 +67,10 @@ const App = (() => {
     if (amiga.found) stage.step(n, picture);
     if (money && !(n % 10)) amiga.money();
     if (n >= tapped.until && tapped.on) { tapped.on = false; held.tap = 0; send(); }
+    // The first team picked is the player's: pressed once more, when Fire has been let go.
+    if (sent[0] & FIRE) up = n;
+    if (amiga.found && !(n & 1)) mine = amiga.mine() || mine;
+    if (mine && n - up > 8) { if (amiga.menu) choose(mine); mine = 0; }
   }
   let shown = 0;
   function show(now) {
@@ -277,9 +282,47 @@ const App = (() => {
   });
 
   // ---- sound
-  const wake = () => { try { const c = (app.emu.gameManager.Module || app.emu.Module).AL?.currentCtx?.audioCtx; if (c && c.state !== "running") c.resume().catch(() => {}); } catch {} };
+  // iOS lets a page be heard only through an AudioContext woken by a finger. So the one there is gets made
+  // when Play is touched, and the emulator, which asks for one much later, is handed that.
+  const Context = window.AudioContext || window.webkitAudioContext;
+  let ears = null, hush = null, clock = [0, 0];
+  if (Context) window.AudioContext = window.webkitAudioContext = new Proxy(Context, {
+    construct: (C, [o]) => ears && ears.state !== "closed" && (!o?.sampleRate || o.sampleRate === ears.sampleRate) ? ears : (ears = new C(...(o ? [o] : []))),
+  });
+  function listen() {
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}     // heard with the ring switch on silent
+    try {
+      ears ??= new Context({ sampleRate: 44100 });
+      ears.resume().catch(() => {});
+      const s = ears.createBufferSource();
+      s.buffer = ears.createBuffer(1, 1, 44100); s.connect(ears.destination); s.start();
+    } catch {}
+    // The line above isn't enough on older iOS, or for a page inside another: the ring switch silences all but
+    // media there. A silent track, playing, makes the page count as that.
+    if (/iP(hone|ad|od)|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) try {
+      if (!hush) {
+        const n = 8000, b = new DataView(new ArrayBuffer(44 + n)), t = (at, w) => [...w].forEach((c, k) => b.setUint8(at + k, c.charCodeAt(0)));
+        t(0, "RIFF"); b.setUint32(4, 36 + n, true); t(8, "WAVEfmt "); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+        b.setUint32(24, 8000, true); b.setUint32(28, 8000, true); b.setUint16(32, 1, true); b.setUint16(34, 8, true); t(36, "data"); b.setUint32(40, n, true);
+        for (let k = 0; k < n; ++k) b.setUint8(44 + k, 128);
+        hush = new Audio(URL.createObjectURL(new Blob([b], { type: "audio/wav" })));
+        hush.loop = true;
+      }
+      hush.play().catch(() => {});
+    } catch {}
+  }
+  // After a call, Siri or another app, the sound can be stopped, or say it is running and stand still.
+  function wake() {
+    if (!ears) return;
+    if (hush?.paused && !app.paused) hush.play().catch(() => {});
+    if (ears.state !== "running") { clock = [0, 0]; ears.resume().catch(() => {}); return; }
+    const now = performance.now();
+    if (clock[0] && now - clock[0] < 400) return;
+    if (clock[0] && ears.currentTime === clock[1]) { ears.suspend().catch(() => {}); ears.resume().catch(() => {}); }
+    clock = [now, ears.currentTime];
+  }
   const tellSound = (on) => { app.emu.muted = !on; app.emu.setVolume(on ? 0.7 : 0); };
-  for (const t of ["pointerdown", "touchend"]) document.addEventListener(t, () => { if (app.emu) wake(); }, { capture: true, passive: true });
+  for (const t of ["pointerdown", "touchend", "click", "keydown"]) document.addEventListener(t, () => { if (app.emu) wake(); }, { capture: true, passive: true });
 
   // ---- the menu
   function pause() {
@@ -290,6 +333,7 @@ const App = (() => {
     app.paused = true;
     app.emu.gameManager.toggleMainLoop(0);
     if (sound) tellSound(false);
+    hush?.pause();
     $("note").textContent = "";
     $("load").disabled = !place;
     $("menu").hidden = false;
@@ -389,7 +433,7 @@ const App = (() => {
     problem();
     if (!view) return problem("This browser can't draw the game: it needs WebGL 2 (iOS 15 or newer).");
     $("play").disabled = $("anew").disabled = true;
-    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}     // heard with the ring switch on silent
+    listen();
     if (!standalone() && matchMedia("(pointer:coarse)").matches) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
     $("setup").hidden = true;
     $("game").hidden = false;

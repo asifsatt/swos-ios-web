@@ -103,6 +103,21 @@ const Amiga = (() => {
       }
       return best;
     };
+    // Where teams are picked, a press makes a team the computer's and a second one the player's. The
+    // first team picked is given back here, to be pressed once more: it is the player's own.
+    const PICK = 0xc2b99e, VIEW = 0xc4f314, COMPUTER = 10;
+    let none = false;
+    me.mine = () => {
+      if (!inMenu()) return none = false, 0;
+      let view = 0, red = 0;
+      for (let n = get(MENU + 16, 2), e = MENU + 22; n > 0; --n, e += 56) {
+        if (get(e + 38, 4) === VIEW) view = e;                                 // "View selected teams": hidden until there is one
+        else if (!red && get(e + 42, 4) === PICK && get(e + 30, 2) === COMPUTER) red = e;
+      }
+      const first = none && view && !get(view + 4, 2) && red;
+      if (!view || red || !get(view + 4, 2)) none = false; else none = true;
+      return first || 0;
+    };
     me.choose = (e) => { if (inMenu()) put(MENU + 12, e); };
     Object.defineProperty(me, "menu", { get: inMenu });
 
