@@ -156,7 +156,7 @@ const Scene = (() => {
       for (let i = 0; i < W * H; ++i) if ((real[i] & 0xf0f0f0) === key[again[i]]) over[i] = 0; else { over[i] = real[i] | 0xff000000; ++n; }
       return n;
     }
-    return { refresh, look, state, tape, record, played, settle, draw, compare, over, ground, again, word, long, byte, get version() { return version; } };
+    return { refresh, look, state, tape, record, played, settle, draw, compare, over, full, ground, again, word, long, byte, get version() { return version; } };
   }
   return { create, W, H, PW, PH, BALL, BALL_SHADOW };
 })();

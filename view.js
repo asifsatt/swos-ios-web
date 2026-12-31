@@ -133,11 +133,13 @@ void main() {
   gl_Position = vec4(spot.x * 2.0 - 1.0, 1.0 - spot.y * 2.0, 0.0, 1.0);
 }`;
   // kind: 0 the ground, 1 a sprite, 2 a shadow cast by one, 3 the plain picture, 4 the ball's trail or light, 5 the score and such,
-  // 6 the ring under your man, 7 an arrow to what is off the screen (how.y: whose, how.w: which way).
+  // 6 the ring under your man, 7 an arrow to what is off the screen (how.y: whose, how.w: which way), 8 a layer from the game's picture.
   const PAINT = `#version 300 es
 precision highp float;
 uniform sampler2D image;
+uniform sampler2D mask;      // for 8: the same at the game's size, alpha where there is something
 uniform float zoom;          // screen pixels to a texel
+uniform float dim;           // 1, or less while the picture fades to black and back
 uniform int look;            // 0 Classic, 1 HD, 2 Enhanced
 uniform vec2 screen;
 in vec2 uv;
@@ -156,10 +158,10 @@ void main() {
   int k = int(kind.x + 0.5);
   if (k == 4) {
     float d = length((uv - 0.5) * 2.0);
-    color = vec4(1.0, 1.0, 0.94, 0.0) * kind.y * pow(max(0.0, 1.0 - d), 1.6);
+    color = vec4(1.0, 1.0, 0.94, 0.0) * dim * kind.y * pow(max(0.0, 1.0 - d), 1.6);
     return;
   }
-  if (k >= 6) {
+  if (k == 6 || k == 7) {
     vec2 d = (uv - 0.5) * 2.0;
     vec3 own = kind.y < 0.5 ? vec3(1.0) : kind.y < 1.5 ? vec3(1.0, 0.88, 0.10) : vec3(0.25, 0.92, 1.0);
     float px = max(fwidth(d.x), fwidth(d.y)), in0, in1;
@@ -170,7 +172,7 @@ void main() {
       in0 = r; in1 = r - 0.10;
     }
     float a = 1.0 - smoothstep(-px, px, in0), b = (1.0 - smoothstep(-px, px, in1)) * 0.55;
-    color = vec4(own * a, max(a, b)) * (k == 6 ? 0.92 : 1.0);
+    color = vec4(own * a, max(a, b)) * (k == 6 ? 0.92 : 1.0) * dim;
     return;
   }
   if (k == 2) {
@@ -183,9 +185,11 @@ void main() {
   vec2 t = uv;
   if (zoom > 1.0) { vec2 s = floor(t - 0.5), f = t - 0.5 - s; t = s + 0.5 + clamp((f - 0.5) * zoom + 0.5, 0.0, 1.0); }
   vec4 c = at(t);
+  if (k == 8) { float a = smoothstep(0.35, 0.65, texture(mask, uv / vec2(textureSize(image, 0))).a); c = vec4(c.rgb * a, a); }
   c *= kind.y;
+  if (k != 3) c.rgb *= dim;
   if (look < 2) { color = c; return; }
-  if (k == 1 || k == 5) {
+  if (k == 1 || k == 5 || k == 8) {
     if (c.a < 0.004) { color = vec4(0.0); return; }
     vec3 s = grade(c.rgb / c.a, 0.30);
     if (k == 1) {
@@ -213,7 +217,7 @@ void main() {
   function create(canvas) {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, powerPreference: "high-performance" });
     if (!gl) return null;
-    let grow, paint, up, box, vao, atlas, ground, picture, lost = false;
+    let grow, paint, up, box, vao, atlas, ground, picture, sheets, lost = false;
     const texture = (soft) => {
       const t = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, t);
@@ -241,7 +245,7 @@ void main() {
     function setUp() {
       grow = build(FULL, GROW, ["big", "small"]);
       up = build(FULL, Screen.FRAGMENT, ["size", "scale", "flip"]);
-      paint = build(QUADS, PAINT, ["screen", "zoom", "look"]);
+      paint = build(QUADS, PAINT, ["screen", "zoom", "look", "dim", "mask"]);
       box = gl.createBuffer();
       vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
@@ -250,7 +254,7 @@ void main() {
       atlas = { t: texture(true), made: new Map(), x: 0, y: 0, row: 0 };
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ATLAS, TALL, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       ground = { key: "", one: null, four: null };
-      picture = null;
+      picture = null; sheets = new Map();
     }
     setUp();
     canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; });
@@ -266,6 +270,24 @@ void main() {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
+    // ---- the colours. The game fades to black and back by its colours, before and after each replay. Then what
+    // is drawn already is kept and only dimmed: it is far too much to make anew for every step of a fade.
+    let full = null, dim = 1, seen = "", since = 0;
+    function settle(scene, colours, look) {
+      const now = performance.now(), key = colours.join();
+      if (key !== seen) { seen = key; since = now; }
+      dim = 1;
+      if (!look) { full = null; return colours; }
+      if (!full || full.version !== scene.version) return (full = { version: scene.version, colours, key }).colours;
+      if (key === full.key) return full.colours;
+      let sum = 0, all = 0, darker = true, off = 0;
+      const each = (f) => { for (let i = 0; i < 16; ++i) for (let s = 0; s < 12; s += 4) f(colours[i] >> s & 15, full.colours[i] >> s & 15); };
+      each((c, b) => { sum += c; all += b; if (c > b) darker = false; });
+      each((c, b) => { off = Math.max(off, Math.abs(c - b * sum / (all || 1))); });
+      if (darker && (now - since < 1000 || off < 2)) { dim = sum / (all || 1); return full.colours; }
+      return (full = { version: scene.version, colours, key }).colours;
+    }
+
     // ---- the ground, once a match
     const GRASS = [0, 7, 9];
     function lay(scene, colours, look) {
@@ -273,9 +295,8 @@ void main() {
       if (key === ground.key) return;
       const ink = scene.version + "," + look, same = ground.ink === ink;
       // While the picture fades in or out, the ground is made only at the game's own size.
-      const hurry = same && performance.now() - ground.when < 400 && look > 0;
+      const hurry = same && look > 0 && performance.now() - since < 120 && performance.now() - ground.when < 400;
       ground.key = hurry ? "" : key; ground.ink = ink;
-      ground.when = performance.now();
       const n = PW * PH, px = new Uint32Array(n), pal = new Uint32Array(16);
       for (let i = 0; i < 16; ++i) pal[i] = colour(colours[i]);
       if (look === 2) for (let i = 0; i < 16; ++i) if (!GRASS.includes(i)) pal[i] &= 0xffffff;
@@ -308,6 +329,7 @@ void main() {
       gl.bindTexture(gl.TEXTURE_2D, ground.one.t);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       ground.big = true;
+      ground.when = performance.now();
     }
 
     // ---- the players and everything else that moves
@@ -353,11 +375,35 @@ void main() {
       gl.uniform2f(paint.screen, canvas.width, canvas.height);
       gl.uniform1f(paint.zoom, zoom);
       gl.uniform1i(paint.look, look);
+      gl.uniform1f(paint.dim, dim);
+      gl.uniform1i(paint.mask, 1);
       gl.bindTexture(gl.TEXTURE_2D, image);
       gl.bindBuffer(gl.ARRAY_BUFFER, box);
       gl.bufferData(gl.ARRAY_BUFFER, room.subarray(0, 12 * count), gl.DYNAMIC_DRAW);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       count = 0;
+    }
+    // A layer of w x h, made larger only when it has changed.
+    function cover(l, x, y, sx, sy, look) {
+      let s = sheets.get(l);
+      if (!s) sheets.set(l, s = { one: sheet(l.w, l.h, true), two: sheet(l.w * 2, l.h * 2, false), four: sheet(l.w * 4, l.h * 4, true), version: -1, big: false });
+      const k = look ? 4 : 1;
+      if (s.version !== l.version || look && !s.big) {
+        s.version = l.version; s.big = !!look;
+        gl.bindTexture(gl.TEXTURE_2D, s.one.t);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, l.w, l.h, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(l.px.buffer));
+        if (look) {
+          gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+          larger(s.one.t, s.two, l.w, l.h); larger(s.two.t, s.four, l.w * 2, l.h * 2);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          gl.enable(gl.BLEND); gl.enable(gl.SCISSOR_TEST);
+        }
+      }
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, s.one.t); gl.activeTexture(gl.TEXTURE0);
+      quad(x, y, l.w * sx, l.h * sy, 0, 0, l.w * k, l.h * k, 8, 1, 0, 0);
+      flush((look ? s.four : s.one).t, sy / k, look);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
     }
     function begin(c = [0, 0, 0]) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -371,6 +417,7 @@ void main() {
     // hud: where the score goes, [x, y, size]; trail: [[x, y, strength]] }
     function match(scene, f, colours, look) {
       if (lost) return;
+      colours = settle(scene, colours, look);
       lay(scene, colours, look);
       let cells = f.list.map((o) => cell(o.pic, colours, look));
       if (cells.includes(null)) { shades = ""; cells = f.list.map((o) => cell(o.pic, colours, look)); }
@@ -395,11 +442,15 @@ void main() {
         for (const [x, y, s] of f.trail) quad(X(x) - 4.2 * sx, Y(y) - 4.2 * sy, 8.4 * sx, 8.4 * sy, 0, 0, 1, 1, 4, s, 0, 0);
       }
       for (const [x, y, who] of f.marks) quad(X(x) - 8.5 * sx, Y(y) - 5.2 * sy, 17 * sx, 10.4 * sy, 0, 0, 1, 1, 6, who, 0, 0);
+      flush(atlas.t, sy / q, look);
+      if (f.under) cover(f.under, X(0), Y(f.benchY), sx, sy, look);
       f.list.forEach((o, i) => { if (!o.hud) put(o, cells[i], 1); });
       for (const [x, y, turn, who] of f.arrows) quad(X(x) - 8 * sy, Y(y) - 8 * sy, 16 * sy, 16 * sy, 0, 0, 1, 1, 7, who, 0, turn);
       flush(atlas.t, sy / q, look);
-      gl.disable(gl.SCISSOR_TEST);
       const [hx, hy, hs] = f.hud;
+      if (f.over && !f.over.hud) cover(f.over, X(f.over.x), Y(f.over.y), sx, sy, look);
+      gl.disable(gl.SCISSOR_TEST);
+      if (f.over?.hud) { cover(f.over, hx, hy, hs * ASPECT, hs, look); gl.disable(gl.SCISSOR_TEST); }
       f.list.forEach((o, i) => { const c = cells[i]; if (o.hud) quad(hx + (o.x - 1) * hs * ASPECT, hy + (o.y - 1) * hs, c.w / q * hs * ASPECT, c.h / q * hs, c.x, c.y, c.w, c.h, 5, 1, 0, 0); });
       flush(atlas.t, hs / q, look);
     }
@@ -428,7 +479,7 @@ void main() {
       quad(...at, 0, 0, w * k, h * k, 3, 1, 0, 0);
       flush((look ? p.four : p.one).t, at[3] / h / k, look);
     }
-    return { gl, match, plain, canvas, get lost() { return lost; } };
+    return { gl, match, get state() { return { grown: ground.big, dim, look: ground.key.at(-1) }; }, plain, canvas, get lost() { return lost; } };
   }
   return { create, twice, ASPECT };
 })();

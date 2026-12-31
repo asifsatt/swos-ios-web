@@ -6,11 +6,12 @@ const Stage = (() => {
   const MEN = 0xc1cc2e, LAST = 0xc1d534, FLOATING = 5000;  // the score and such "fly" far above the ground
   const LIMBS = 3;                                         // steps a player takes from one of his pictures to the next, in Enhanced
   const NUMBERS = [0xc1cae4, 0xc1cb52, 0xc1cbc0];          // over the heads of the men under control
+  const PANEL = 32000;                                     // pixels: the largest list the game puts over a match, and some
   const between = (a, b, t) => a + (b - a) * t;
 
   function create(view, at) {
     const scene = Scene.create(at);
-    let ring = [], bad = 99, good = 0, odd = 0, match = false, place = 0, last = 0, spare = [], ground = false, count = 0;
+    let ring = [], bad = 99, good = 0, match = false, place = 0, last = 0, spare = [], ground = false, count = 0;
     const s = { scene, off: 0, held: 0, steps: 0, get match() { return match; } };
     // ---- the replays. The game shows them from its recording, which holds only what was on the Amiga's own
     // screen. So the match is remembered here too, whole, and the recording says which moment it is.
@@ -52,7 +53,44 @@ const Stage = (() => {
       return { n: now.n, x: even(a.x, b.x, c.x), y: even(a.y, b.y, c.y), list: list.concat(extra), colours: now.colours, own: [], raw: { ...raw, list: raw.list.concat(extra) }, taped: b };
     }
 
-    s.forget = () => { past = []; replay = false; suspect = 0; other = null; raws = []; spot = -1; ring = []; bad = 99; good = odd = 0; match = false; spare = []; };
+    // ---- what the game draws that we know nothing of: taken from its own picture and laid over ours, so that the
+    // whole never has to change its look. The substitutes on their benches are remembered from when they were seen;
+    // anything else shows for as long as it is there.
+    const BW = 48, BH = 190, BY = 360;                     // the benches, on the ground
+    const layer = (w, h) => ({ w, h, x: 0, y: 0, version: 0, on: false, px: new Uint32Array(w * h) });
+    let bench = layer(BW, BH), more = layer(W, H), lasting = 0, bright = 0, field = -1;
+    const sum = (c) => c.reduce((n, v) => n + (v & 15) + (v >> 4 & 15) + (v >> 8), 0);
+    function strange(e, real, differs) {
+      const light = sum(e.colours), { over, again, full } = scene, cx = Math.floor(e.x), cy = Math.floor(e.y);
+      if (field !== scene.version) { field = scene.version; bright = 0; bench.px.fill(0); bench.on = false; ++bench.version; }
+      bright = Math.max(bright, light);
+      if (replay || differs < 0 || differs > PANEL || light < bright) { more.on = false; lasting = 0; return; }
+      let left = differs;
+      if (cx < BW && cy < BY + BH && cy + H > BY) {
+        let changed = false;
+        for (let y = Math.max(0, BY - cy); y < H && y + cy < BY + BH; ++y) for (let x = 0; x + cx < BW; ++x) {
+          const i = y * W + x, j = (y + cy - BY) * BW + x + cx, was = bench.px[j], now = over[i] ? (real[i] | 0xff000000) >>> 0 : full[again[i]] & 0xffffff;
+          if (over[i]) --left;
+          // Someone running past in front hides them for a moment only.
+          if (now !== was && (over[i] || !(was >>> 24) || again[i] === scene.ground[(y + cy) * PW + x + cx])) { bench.px[j] = now; changed = true; }
+        }
+        if (changed) { ++bench.version; bench.on = bench.px.some((v) => v >>> 24); }
+      }
+      lasting = left > 60 ? lasting + 1 : 0;
+      more.on = lasting > 2;
+      if (!more.on) return;
+      const large = left > 1500;                           // a panel of the game's: with the score, clear of the edges
+      let changed = more.x !== cx || more.y !== cy || more.hud !== large;
+      Object.assign(more, { x: cx, y: cy, hud: large });
+      for (let i = 0; i < W * H; ++i) {
+        const x = i % W + cx, y = (i / W | 0) + cy, sits = x < BW && y >= BY && y < BY + BH;
+        const now = over[i] && !sits ? (real[i] | 0xff000000) >>> 0 : full[again[i]] & 0xffffff;
+        if (now !== more.px[i]) { more.px[i] = now; changed = true; }
+      }
+      if (changed) ++more.version;
+    }
+
+    s.forget = () => { field = -1; more.on = false; lasting = 0; past = []; replay = false; suspect = 0; other = null; raws = []; spot = -1; ring = []; bad = 99; good = 0; match = false; spare = []; };
 
     // After every step of the emulator. real: the picture it made, 320 x 272.
     s.step = (n, real) => {
@@ -71,6 +109,7 @@ const Stage = (() => {
         suspect = 25;
       }
       s.off = differs; s.replay = replay;
+      if (ground && ring.length) strange(ring.at(-1), real, differs);
       if (now) {
         scene.settle(now);
         let next = now;
@@ -85,10 +124,8 @@ const Stage = (() => {
         }
         ring.push(next); if (ring.length > 8) ring.shift();
       } else ring = [];
-      if (differs < 0 || differs > 6000) { ++bad; good = 0; } else { bad = 0; ++good; }
-      // (The replays' flashing R in the corner is known: the page has a word of its own for it.)
-      odd = differs > (replay ? 900 : 150) ? odd + 1 : 0;                   // something on the picture we know nothing of
-      if (match ? bad > 4 || odd > 9 || !now : false) { match = false; good = 0; } else if (!match && good > 1 && !odd) { match = true; place = n - 0.5; spare = []; }
+      if (differs < 0 || differs > (match ? PANEL : 6000)) { ++bad; good = 0; } else { bad = 0; ++good; }
+      if (match ? bad > 4 || !now : false) { match = false; good = 0; } else if (!match && good > 1) { match = true; place = n - 0.5; spare = []; }
       if (!ring.length) match = false;
     };
 
@@ -140,7 +177,9 @@ const Stage = (() => {
       const to = new Map(jump ? [] : b.list.map((e) => [e.p, e]));
       const cx = q(jump ? a.x : between(a.x, b.x, t)), cy = q(jump ? a.y : between(a.y, b.y, t));
       const limit = (x, size, all) => size >= all ? (all - size) / 2 : Math.max(0, Math.min(all - size, x));
-      const x = o.wide ? limit(cx + W / 2 - v.vw / 2, v.vw, PW) : cx, y = o.wide ? limit(cy + H / 2 - v.vh * v.centre, v.vh, PH) : cy;
+      // Upright the view is a little narrower than the Amiga's: at the benches it keeps to the left, where they are.
+      const mid = (W - v.vw) / 2, aside = (c) => mid <= 0 ? mid : between(-8, mid, Math.max(0, Math.min(1, (c - 10) / 60)));
+      const x = o.wide ? limit(cx + aside(cx), v.vw, PW) : cx, y = o.wide ? limit(cy + H / 2 - v.vh * v.centre, v.vh, PH) : cy;
       // Off a recording, men come and go at the edge of the Amiga's own screen: softly.
       const soft = (e, a) => Math.max(0, Math.min(1, ((up ? Math.min(e.y - a.y, a.y + H - e.y + 8) : Math.min(e.x - a.x, a.x + W - e.x)) + 4) / 18));
       const list = [], may = ((left) => () => left-- > 0)(1);       // one new set of limbs to a picture, so that none comes late
@@ -189,7 +228,7 @@ const Stage = (() => {
         const ball = list.find((e) => e.p === BALL);
         if (ball) edge(ball, ball.z, 0);
       }
-      view.match(scene, { x, y, sx: v.sx, sy: v.sy, left: v.left, top: v.top, w: v.w, h: v.h, list, trail, marks, arrows, hud: v.hud }, a.colours, o.look);
+      view.match(scene, { x, y, sx: v.sx, sy: v.sy, left: v.left, top: v.top, w: v.w, h: v.h, list, trail, marks, arrows, hud: v.hud, under: bench.on ? bench : null, benchY: BY, over: more.on ? more : null }, a.colours, o.look);
       return true;
     };
     return s;

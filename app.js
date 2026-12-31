@@ -109,11 +109,13 @@ const App = (() => {
   const pace = { ticks: 0, from: 0, trial: 0, done: false };
   function watchPace(now) {
     if (pace.done || !app.ready || app.paused || !stage.match) { pace.ticks = 0; return; }
-    if (!pace.ticks++) { pace.from = now; return; }
-    if (pace.ticks <= 120) return;
-    const each = (now - pace.from) / (pace.ticks - 1);
+    // The middle one of 180: a stall now and then says nothing about the phone.
+    if (!pace.ticks++) { pace.from = now; pace.all = []; return; }
+    pace.all.push(now - pace.from); pace.from = now;
+    if (pace.ticks <= 180) return;
+    const each = pace.all.sort((a, b) => a - b)[90];
     pace.ticks = 0;
-    if (pace.trial) { pace.done = true; if (each > pace.trial * 0.85) detail = 1; } else if (each > 24) { pace.trial = each; detail = 0.6; }
+    if (pace.trial) { pace.done = true; if (each > pace.trial * 0.85) detail = 1; } else if (each > 24) { pace.trial = each; detail = 0.7; }
   }
 
   // The emulator's loop. The game keeps time by the clock, not by the screen: a phone that is hot or saving
