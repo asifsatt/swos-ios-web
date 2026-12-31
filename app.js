@@ -85,6 +85,8 @@ const App = (() => {
   function show(now) {
     if (!app.ready || view.lost || now === shown) return;           // once to each picture of the screen's
     shown = now;
+    const again = stage.match && !!stage.replay;
+    if (again === $("replay").hidden) $("replay").hidden = !again;
     const up = box.h > box.w, k = Math.min(3, devicePixelRatio || 1) * detail, w = Math.round(box.w * k), h = Math.round(box.h * k);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
     const l = LOOKS.indexOf(look);

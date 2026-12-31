@@ -5,13 +5,54 @@ const Stage = (() => {
   const { W, H, PW, PH, BALL } = Scene, FRAME = 20.05;     // milliseconds to one picture of the Amiga's
   const MEN = 0xc1cc2e, LAST = 0xc1d534, FLOATING = 5000;  // the score and such "fly" far above the ground
   const LIMBS = 3;                                         // steps a player takes from one of his pictures to the next, in Enhanced
+  const NUMBERS = [0xc1cae4, 0xc1cb52, 0xc1cbc0];          // over the heads of the men under control
   const between = (a, b, t) => a + (b - a) * t;
 
   function create(view, at) {
     const scene = Scene.create(at);
     let ring = [], bad = 99, good = 0, odd = 0, match = false, place = 0, last = 0, spare = [], ground = false, count = 0;
     const s = { scene, off: 0, held: 0, steps: 0, get match() { return match; } };
-    s.forget = () => { ring = []; bad = 99; good = odd = 0; match = false; spare = []; };
+    // ---- the replays. The game shows them from its recording, which holds only what was on the Amiga's own
+    // screen. So the match is remembered here too, whole, and the recording says which moment it is.
+    const LONG = 2000;                                     // steps: 40 seconds
+    let past = [], replay = false, suspect = 0, other = null, spot = -1, tape = 0, raws = [];
+    const LOOSE = 1 << 30;
+    let ids = LOOSE;
+    const fits = (m, r) => {
+      if (Math.floor(m.x) !== r.x || Math.floor(m.y) !== r.y) return false;
+      let hit = 0;
+      for (const [no, x, y] of r.items) if (m.list.some((e) => e.no === no && Math.floor(e.x) - e.ox - r.x === x && Math.floor(e.y) - e.oy - r.y - Math.floor(e.z) === y)) ++hit;
+      return hit >= r.items.length * 0.75;
+    };
+    function recall(now) {
+      const reel = scene.tape(), r = reel !== tape || raws.length ? scene.record() : null;
+      tape = reel;
+      if (!r) return null;
+      const extra = now.list.filter((e) => e.z > FLOATING);
+      let i = -1;
+      for (const k of [spot + 1, spot]) if (i < 0 && past[k] && fits(past[k], r)) i = k;
+      for (let k = past.length - 1; i < 0 && k >= 0; --k) if (fits(past[k], r)) i = k;
+      spot = i;
+      if (i >= 0) { raws = [r]; return { ...past[i], n: now.n, colours: now.colours, own: [], list: past[i].list.filter((e) => e.z <= FLOATING && !NUMBERS.includes(e.p)).concat(extra) }; }
+      // Only the recording has it. Who is who: whoever was nearest a step ago.
+      const raw = scene.settle(scene.played(r, now)), was = raws.at(-1)?.list;
+      if (was) {
+        const near = [];
+        for (const e of raw.list) if (e.taped) for (const o of was) if (o.taped) { const d = Math.hypot(e.x - o.x, e.y - o.y) + (e.pic === o.pic ? 0 : 1); if (d < 14 && Math.abs(e.pic.h - o.pic.h) < 8 && e.pic.w > 5 === o.pic.w > 5) near.push([d, e, o]); }
+        near.sort((a, b) => a[0] - b[0]);
+        const taken = new Set();
+        for (const [, e, o] of near) if (!e.p && !taken.has(o)) { e.p = o.p; taken.add(o); }
+      }
+      for (const e of raw.list) if (!e.p) e.p = ++ids;
+      raws = was ? [...raws.slice(-2), raw] : [raw];
+      // Whole pixels on the tape: evened out over three steps, a step late, which nobody can feel in a replay.
+      const [a, b, c] = raws.length === 3 ? raws : [raw, raw, raw], even = (x, y, z) => Math.abs(x - y) > 9 || Math.abs(z - y) > 9 ? y : (x + 2 * y + z) / 4;
+      const find = (l, p) => l.list.find((e) => e.p === p);
+      const list = b.list.map((e) => { const u = find(a, e.p) || e, v = find(c, e.p) || e; return { ...e, x: even(u.x, e.x, v.x), y: even(u.y, e.y, v.y) }; });
+      return { n: now.n, x: even(a.x, b.x, c.x), y: even(a.y, b.y, c.y), list: list.concat(extra), colours: now.colours, own: [], raw: { ...raw, list: raw.list.concat(extra) }, taped: b };
+    }
+
+    s.forget = () => { past = []; replay = false; suspect = 0; other = null; raws = []; spot = -1; ring = []; bad = 99; good = odd = 0; match = false; spare = []; };
 
     // After every step of the emulator. real: the picture it made, 320 x 272.
     s.step = (n, real) => {
@@ -21,11 +62,32 @@ const Stage = (() => {
       if (before && n !== before.n + 1) ring = [];         // a saved place, or a pause
       if (!(count++ & 3) || !ground) ground = scene.look();
       const now = ground ? scene.state(n) : null;
-      const differs = ground && ring.length ? scene.compare(ring.at(-1), real) : -1;
-      s.off = differs;
-      if (now) { scene.settle(now); ring.push(now); if (ring.length > 8) ring.shift(); } else ring = [];
+      const check = (e) => scene.compare(e.raw || e, real);
+      let differs = ground && ring.length ? check(ring.at(-1)) : -1;
+      // Not what the men are doing now? Then perhaps it is a replay; and back again.
+      if (ground && ring.length && (differs < 0 || differs > 150)) {
+        const better = other ? check(other) : -1;
+        if (better >= 0 && (replay ? better < 150 : differs < 0 || better < differs * 0.6)) { replay = !replay; ring = [other]; differs = better; }
+        suspect = 25;
+      }
+      s.off = differs; s.replay = replay;
+      if (now) {
+        scene.settle(now);
+        let next = now;
+        other = null;
+        if (replay || suspect > 0) {
+          --suspect;
+          const taped = recall(now);
+          if (replay && taped) { next = taped; other = now; } else other = taped;
+        } else {
+          raws = []; tape = scene.tape();
+          if (match) { past.push(now); if (past.length > LONG + 200) past.splice(0, 200); }
+        }
+        ring.push(next); if (ring.length > 8) ring.shift();
+      } else ring = [];
       if (differs < 0 || differs > 6000) { ++bad; good = 0; } else { bad = 0; ++good; }
-      odd = differs > 150 ? odd + 1 : 0;                   // something on the picture we know nothing of
+      // (The replays' flashing R in the corner is known: the page has a word of its own for it.)
+      odd = differs > (replay ? 900 : 150) ? odd + 1 : 0;                   // something on the picture we know nothing of
       if (match ? bad > 4 || odd > 9 || !now : false) { match = false; good = 0; } else if (!match && good > 1 && !odd) { match = true; place = n - 0.5; spare = []; }
       if (!ring.length) match = false;
     };
@@ -79,6 +141,8 @@ const Stage = (() => {
       const cx = q(jump ? a.x : between(a.x, b.x, t)), cy = q(jump ? a.y : between(a.y, b.y, t));
       const limit = (x, size, all) => size >= all ? (all - size) / 2 : Math.max(0, Math.min(all - size, x));
       const x = o.wide ? limit(cx + W / 2 - v.vw / 2, v.vw, PW) : cx, y = o.wide ? limit(cy + H / 2 - v.vh * v.centre, v.vh, PH) : cy;
+      // Off a recording, men come and go at the edge of the Amiga's own screen: softly.
+      const soft = (e, a) => Math.max(0, Math.min(1, ((up ? Math.min(e.y - a.y, a.y + H - e.y + 8) : Math.min(e.x - a.x, a.x + W - e.x)) + 4) / 18));
       const list = [], may = ((left) => () => left-- > 0)(1);       // one new set of limbs to a picture, so that none comes late
       // In Enhanced a player's limbs move on evenly from the picture he had to the one he has.
       const limbs = (e) => {
@@ -94,8 +158,8 @@ const Stage = (() => {
         const hud = e.z > FLOATING;
         if (hud) { list.push({ pic: e.pic, hud, x: Math.floor(e.x) - e.ox - Math.floor(a.x), y: Math.floor(e.y) - e.oy - Math.floor(a.y) - Math.floor(e.z) }); continue; }
         const f = to.get(e.p) || e, far = Math.abs(f.x - e.x) > 24 || Math.abs(f.y - e.y) > 24, u = far ? 0 : t;
-        const man = e.p >= MEN && e.p <= LAST, as = man && o.look === 2 && o.smooth ? limbs(e) : e;
-        list.push({ p: e.p, pic: as.pic, ox: as.ox, oy: as.oy, x: q(between(e.x, f.x, u)), y: q(between(e.y, f.y, u)), z: q(between(e.z, f.z, u)), man });
+        const man = e.p >= MEN && e.p <= LAST, as = (man || e.taped && e.no < 0x390) && o.look === 2 && o.smooth ? limbs(e) : e;
+        list.push({ p: e.p, pic: as.pic, ox: as.ox, oy: as.oy, x: q(between(e.x, f.x, u)), y: q(between(e.y, f.y, u)), z: q(between(e.z, f.z, u)), man: man || e.taped && e.no < 0x390 && e.pic.h > 8, fade: e.taped && o.wide ? soft(e, a) : 1 });
       }
       // A quick ball draws a streak of light behind it.
       const trail = [];

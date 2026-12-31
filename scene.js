@@ -11,6 +11,8 @@ const Scene = (() => {
   const MAP = 0x59ed6, COLOURS = 0x2c1ae;               // 42 x 55 tiles of 16 x 16; the copper's colours
   const SPRITES = 0xc1de26, GRAPHICS = 0xc5111e, CAMERA_X = 0xc0dfda, CAMERA_Y = 0xc0dfde;
   const TEAMS = [0xc10182, 0xc1020c];                  // +0 the other team, +4 its player (0: the computer), +32 the man under control
+  const TAPE = 0x65868;                                 // where the game is in its recording, for the replays
+  const GOALS = [0xc1c92c, 0xc1c99a];
   const BALL = 0xc1ca08, BALL_SHADOW = 0xc1ca76;
 
   // u8: the emulator's memory. slow, chip: where the Amiga's is in it.
@@ -47,6 +49,38 @@ const Scene = (() => {
       return true;
     }
 
+    function sprite(graphics, pic) {
+      if (pic < 0 || pic > 1400) return null;
+      const g = long(graphics + 4 * pic);
+      if (!good(g)) return null;
+      const data = long(g), w = word(g + 10), rows = word(g + 12), words = word(g + 14);
+      if (!good(data) || w <= 0 || rows <= 0 || words <= 0 || words > 20 || rows > 200 || w > words * 16) return null;
+      return { pic, no: pic, data, w, h: rows, words, ox: word(g + 16), oy: word(g + 18) };
+    }
+
+    // The step of a replay just read from the game's recording: the view, marked by its top bit, the score,
+    // and then a long for each sprite that was on the Amiga's screen: 12 bits which, 10 across, 10 down.
+    const tape = () => long(TAPE);
+    function record() {
+      let p = tape(), n = 0;
+      if (p & 1 || p < 0x1000 || p > 0xffff0) return null;
+      while (n < 60 && long(p -= 4) < 0x80000000) ++n;
+      if (n >= 60 || n < 2) return null;
+      const items = [];
+      for (let i = 2; i <= n; ++i) { const v = long(p + 4 * i); items.push([v >>> 20, v << 12 >> 22, v << 22 >> 22]); }
+      return { x: word(p) & 0x7fff, y: word(p + 2), items };
+    }
+    // The same as a state, for when nobody remembers that moment any better.
+    function played(r, now) {
+      const list = now.list.filter((e) => GOALS.includes(e.p)).map((e) => ({ ...e })), graphics = long(GRAPHICS);
+      r.items.forEach(([pic, x, y], i) => {
+        const s = sprite(graphics, pic);
+        if (!s || list.some((e) => e.no === pic && GOALS.includes(e.p))) return;
+        list.push(Object.assign(s, { p: 0, x: r.x + x + s.ox, y: r.y + y + s.oy, z: 0, i: 100 + i, taped: true }));
+      });
+      return { n: now.n, x: r.x, y: r.y, list, colours: now.colours, own: [] };
+    }
+
     // ---- one picture's worth of the game
     function state(n) {
       const list = [], graphics = long(GRAPHICS);
@@ -55,13 +89,8 @@ const Scene = (() => {
         const p = long(a);
         if (p === 0xffffffff) break;
         if (!good(p) || !word(p + 0x44)) continue;
-        const pic = word(p + 0x46);
-        if (pic < 0 || pic > 1400) continue;
-        const g = long(graphics + 4 * pic);
-        if (!good(g)) continue;
-        const data = long(g), w = word(g + 10), rows = word(g + 12), words = word(g + 14);
-        if (!good(data) || w <= 0 || rows <= 0 || words <= 0 || words > 20 || rows > 200 || w > words * 16) continue;
-        list.push({ p, pic, data, w, h: rows, words, ox: word(g + 16), oy: word(g + 18), x: fixed(p + 0x1e), y: fixed(p + 0x22), z: fixed(p + 0x26), i });
+        const s = sprite(graphics, word(p + 0x46));
+        if (s) list.push(Object.assign(s, { p, x: fixed(p + 0x1e), y: fixed(p + 0x22), z: fixed(p + 0x26), i }));
       }
       list.sort((a, b) => Math.floor(a.y) - Math.floor(b.y) || a.i - b.i);
       const colours = new Uint16Array(16);
@@ -127,7 +156,7 @@ const Scene = (() => {
       for (let i = 0; i < W * H; ++i) if ((real[i] & 0xf0f0f0) === key[again[i]]) over[i] = 0; else { over[i] = real[i] | 0xff000000; ++n; }
       return n;
     }
-    return { refresh, look, state, settle, draw, compare, over, ground, again, word, long, byte, get version() { return version; } };
+    return { refresh, look, state, tape, record, played, settle, draw, compare, over, ground, again, word, long, byte, get version() { return version; } };
   }
   return { create, W, H, PW, PH, BALL, BALL_SHADOW };
 })();

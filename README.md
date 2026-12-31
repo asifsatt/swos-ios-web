@@ -14,7 +14,7 @@ A web page that plays the Amiga version of Sensible World of Soccer on iPhone an
 | HD | everything redrawn at 4 times the detail (xBR), original colours | as smooth as the screen |
 | Enhanced | HD with real grass, floodlights, soft shadows, richer colours, and drawings in between the players' own | as smooth as the screen |
 
-During a match the page draws the pitch and the players itself, from the game's own memory, so it can show more of the pitch than the Amiga did and move things by parts of a pixel. The game's speed is never changed: it takes its 50 steps a second in every mode.
+During a match the page draws the pitch and the players itself, from the game's own memory, so it can show more of the pitch than the Amiga did and move things by parts of a pixel. Replays are drawn the same way, from what the page remembers of the last 40 seconds. The game's speed is never changed: it takes its 50 steps a second in every mode.
 
 ## Files
 

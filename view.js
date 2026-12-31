@@ -183,6 +183,7 @@ void main() {
   vec2 t = uv;
   if (zoom > 1.0) { vec2 s = floor(t - 0.5), f = t - 0.5 - s; t = s + 0.5 + clamp((f - 0.5) * zoom + 0.5, 0.0, 1.0); }
   vec4 c = at(t);
+  c *= kind.y;
   if (look < 2) { color = c; return; }
   if (k == 1 || k == 5) {
     if (c.a < 0.004) { color = vec4(0.0); return; }
@@ -383,13 +384,13 @@ void main() {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       const q = look ? 4 : 1, X = (x) => left + (x - f.x) * sx, Y = (y) => top + (y - f.y) * sy;
-      const put = (o, c, kind) => quad(X(o.x - o.ox - 1), Y(o.y - o.oy - o.z - 1), c.w / q * sx, c.h / q * sy, c.x, c.y, c.w, c.h, kind, 1, 0, 0);
+      const put = (o, c, kind) => quad(X(o.x - o.ox - 1), Y(o.y - o.oy - o.z - 1), c.w / q * sx, c.h / q * sy, c.x, c.y, c.w, c.h, kind, o.fade ?? 1, 0, 0);
       if (look === 2) {
         // Two more shadows from the floodlights behind each goal, as at a night match.
         f.list.forEach((o, i) => {
           if (o.hud || !o.man) return;
           const c = cells[i], w = c.w / q * sx, h = c.h / q * sy * 0.62, foot = Y(o.y - o.oy + o.pic.h - o.z);
-          for (const lean of [-0.75, 0.75]) quad(X(o.x - o.ox - 1), foot - h, w, h, c.x, c.y, c.w, c.h, 2, 0.20, lean, 0);
+          for (const lean of [-0.75, 0.75]) quad(X(o.x - o.ox - 1), foot - h, w, h, c.x, c.y, c.w, c.h, 2, 0.20 * (o.fade ?? 1), lean, 0);
         });
         for (const [x, y, s] of f.trail) quad(X(x) - 4.2 * sx, Y(y) - 4.2 * sy, 8.4 * sx, 8.4 * sy, 0, 0, 1, 1, 4, s, 0, 0);
       }
