@@ -24,7 +24,7 @@ const App = (() => {
     enhanced: "HD with real grass, floodlights, soft shadows, richer colours and smoother running.",
   };
   let look = LOOKS.includes(setting("look")) ? setting("look") : "enhanced";
-  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off", help = ["off", "light"].includes(setting("help")) ? setting("help") : "strong";
+  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off", help = ["off", "strong"].includes(setting("help")) ? setting("help") : "light";
   // The controls as the player likes them: Fire's size, how clearly it shows, where it is; how far the stick goes; which hand.
   const LIKES = { size: 100, show: 60, up: 0, side: 0, sense: 50, left: 0 };
   let likes = { ...LIKES };
