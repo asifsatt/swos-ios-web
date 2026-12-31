@@ -1,0 +1,50 @@
+# Sensible Soccer player
+
+A web page that plays the Amiga version of Sensible World of Soccer on iPhone and iPad, full screen, with touch controls.
+
+**Play:** <https://asifsatt.github.io/swos-ios-web/>
+
+**The game is not included.** Choose your own two disks: `.scp` flux dumps or `.adf` images, or a `.zip` that holds both. They stay on your device.
+
+## Graphics
+
+| Mode | Picture | Motion |
+|---|---|---|
+| Classic | the Amiga's pixels and colours | 50 pictures a second, as made |
+| HD | everything redrawn at 4 times the detail (xBR), original colours | as smooth as the screen |
+| Enhanced | HD with real grass, floodlights, soft shadows and richer colours | as smooth as the screen |
+
+During a match the page draws the pitch and the players itself, from the game's own memory, so it can show more of the pitch than the Amiga did and move things by parts of a pixel. The game's speed is never changed: it takes its 50 steps a second in every mode.
+
+## Files
+
+- `flux.js`: `.scp` to disks the emulator takes. A track with special timing is kept pulse by pulse, so an original disk passes its own check.
+- `scene.js`: reads a match from the game's memory, and checks the reading against the real picture
+- `stage.js`: what is on the screen, and where things are between two steps
+- `view.js`, `screen.js`: the drawing, in WebGL 2
+- `amiga.js`: the menus' buttons, for touch, and the career's bank balance
+- `app.js`, `files.js`: the page, the controls and the player's files
+
+## Controls
+
+| | Touch | Keyboard | Gamepad |
+|---|---|---|---|
+| Run | slide on the left half | arrows or WASD | stick or D-pad |
+| Fire | anywhere on the right half | Z, X, Space or Enter | A, B, X or right trigger |
+| Menus | touch the button | arrows and Fire | stick and Fire |
+| Pause | Pause | Escape | Start |
+
+Tried with an original Renegade release (disk 1 version 61, disk 2 version 60). Other versions may keep things elsewhere in memory; they then play with the Amiga's own picture.
+
+## Run it locally
+
+    python3 -m http.server 8000
+
+## Licences
+
+- `ejs/`: [EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) 4.2.3, GPL-3.0
+- `core/`: [PUAE](https://github.com/EmulatorJS/libretro-uae), GPL-2.0, rebuilt as described in [amiga-pocket-player](https://github.com/asifsatt/amiga-pocket-player)
+- `screen.js`: from [xenon2-ios-web](https://github.com/asifsatt/xenon2-ios-web), GPL-3.0
+- Everything else: GPL-3.0
+
+Sensible World of Soccer belongs to its owners. This project is not connected with them.

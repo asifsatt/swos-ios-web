@@ -1,0 +1,9 @@
+{
+  "name": "Sensible Soccer player",
+  "short_name": "SWOS",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#0c3a1e",
+  "theme_color": "#0c3a1e",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
+}

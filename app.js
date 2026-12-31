@@ -1,0 +1,506 @@
+// The page: the player's disks, the emulator, the picture, the controls and the menu.
+"use strict";
+const App = (() => {
+  // Some private modes throw on any storage access. Treat that as "no storage" so the game still runs.
+  for (const k of ["localStorage", "indexedDB"]) { let ok = false; try { ok = !!window[k]; } catch {} if (!ok) try { Object.defineProperty(window, k, { value: undefined, configurable: true }); } catch {} }
+  const $ = (id) => document.getElementById(id);
+  const app = { emu: null, ready: false, paused: false, stats: { drawn: 0, steps: 0 } };
+  const setting = (k, v) => { try { if (v === undefined) return localStorage.getItem("swos-" + k); localStorage.setItem("swos-" + k, v); } catch {} return null; };
+
+  // ---- what is kept on this device
+  const db = () => new Promise((yes, no) => { const r = indexedDB.open("swos", 1); r.onupgradeneeded = () => r.result.createObjectStore("f"); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
+  const store = async (mode, f) => { const d = await db(); return new Promise((yes, no) => { const t = d.transaction("f", mode), q = f(t.objectStore("f")); t.oncomplete = () => yes(q && q.result); t.onerror = t.onabort = () => no(t.error); }); };
+  const keep = (k, v) => store("readwrite", (s) => s.put(v, k));
+  const kept = (k) => store("readonly", (s) => s.get(k)).catch(() => null);
+  const drop = (k) => store("readwrite", (s) => s.delete(k)).catch(() => {});
+  let disks = [], place = null, recent = null;
+
+  // ---- the three looks
+  const LOOKS = ["classic", "hd", "enhanced"], NAMES = { classic: "Classic", hd: "HD", enhanced: "Enhanced" };
+  const NOTES = {
+    classic: "The Amiga’s own pixels, colours and 50 pictures a second.",
+    hd: "Four times the detail in the original colours, moving as smoothly as your screen can.",
+    enhanced: "HD with real grass, floodlights, soft shadows and richer colours.",
+  };
+  let look = LOOKS.includes(setting("look")) ? setting("look") : "enhanced";
+  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off";
+  function labels() {
+    for (const b of document.querySelectorAll("[data-look]")) b.setAttribute("aria-pressed", b.dataset.look === look);
+    for (const p of document.querySelectorAll(".lookNote")) p.textContent = NOTES[look];
+    $("look").textContent = NAMES[look];
+    $("motion").textContent = "Smooth motion: " + (look === "classic" ? "not in Classic" : smooth ? "on" : "off");
+    $("motion").disabled = look === "classic";
+    $("wide").textContent = "View: " + (wide ? "whole screen" : "original");
+    $("money").textContent = "Career money: " + (money ? "unlimited" : "normal");
+    $("sound").textContent = "Sound: " + (sound ? "on" : "off");
+  }
+  function setLook(l) { look = l; setting("look", l); pace.done = false; pace.ticks = pace.trial = 0; dirty = fresh = true; labels(); }
+
+  // ---- the picture
+  const { W, H } = Scene, LEFT = 20, TOP = 10, FW = 360, FH = 288;       // the game's 320 x 272, inside the Amiga's screen
+  const canvas = $("screen"), view = View.create(canvas);
+  const amiga = Amiga.create(() => app.emu.gameManager, () => (app.emu.gameManager.Module || app.emu.Module).HEAPU8);
+  const stage = view && Stage.create(view, amiga.at);
+  const raw = new Uint8Array(W * H * 4), rows = new Uint32Array(raw.buffer);
+  let picture = new Uint32Array(W * H), other = new Uint32Array(W * H);
+  let gl = null, seen = -1, dirty = true, fresh = true, detail = 1, box = { w: 1, h: 1, top: 0, side: 0 }, at = [0, 0, 1, 1];
+  function grab() {
+    const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING), pack = gl.getParameter(gl.PACK_ALIGNMENT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+    gl.readPixels(LEFT, FH - TOP - H, W, H, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bound);
+    gl.pixelStorei(gl.PACK_ALIGNMENT, pack);
+    [picture, other] = [other, picture];
+    for (let y = 0; y < H; ++y) picture.set(rows.subarray((H - 1 - y) * W, (H - y) * W), y * W);
+    for (let i = 0; i < W * H; ++i) if (picture[i] !== other[i]) { dirty = fresh = true; break; }
+  }
+  // After each step of the emulator, however many there are to one picture of the phone's.
+  function step() {
+    if (!app.ready) return;
+    const n = app.emu.gameManager.getFrameNum();
+    if (n === seen) return;
+    seen = n;
+    ++app.stats.steps;
+    grab();
+    if (amiga.found) stage.step(n, picture);
+    if (money && !(n % 10)) amiga.money();
+    if (n >= tapped.until && tapped.on) { tapped.on = false; held.tap = 0; send(); }
+  }
+  let shown = 0;
+  function show(now) {
+    if (!app.ready || view.lost || now === shown) return;           // once to each picture of the screen's
+    shown = now;
+    const up = box.h > box.w, k = Math.min(3, devicePixelRatio || 1) * detail, w = Math.round(box.w * k), h = Math.round(box.h * k);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
+    const l = LOOKS.indexOf(look);
+    if (stage.show(now, { width: w, height: h, look: l, smooth, wide, top: box.top * k, side: box.side * k })) { ++app.stats.drawn; dirty = fresh = true; return; }
+    if (!dirty) return;
+    // Menus and such: the whole picture, as large as it goes; upright, clear of the thumbs.
+    const sy = Math.min(w / (W * View.ASPECT), (h - (up ? box.top * k : 0)) / H), pw = W * View.ASPECT * sy, ph = H * sy;
+    at = [(w - pw) / 2, up ? Math.max(box.top * k, h * 0.33 - ph / 2) : (h - ph) / 2, pw, ph];
+    view.plain(new Uint8Array(picture.buffer), W, H, at, l, fresh, amiga.menu);
+    app.at = at.map((x) => x / k);
+    ++app.stats.drawn;
+    dirty = fresh = false;
+  }
+  // If the phone can't keep up, a little less detail, where that turns out to help.
+  const pace = { ticks: 0, from: 0, trial: 0, done: false };
+  function watchPace(now) {
+    if (pace.done || !app.ready || app.paused || !stage.match) { pace.ticks = 0; return; }
+    if (!pace.ticks++) { pace.from = now; return; }
+    if (pace.ticks <= 120) return;
+    const each = (now - pace.from) / (pace.ticks - 1);
+    pace.ticks = 0;
+    if (pace.trial) { pace.done = true; if (each > pace.trial * 0.85) detail = 1; } else if (each > 24) { pace.trial = each; detail = 0.6; }
+  }
+
+  // The emulator's loop. The game keeps time by the clock, not by the screen: a phone that is hot or saving
+  // power gives a page 30 pictures a second, and the steps missed are taken before the next picture.
+  {
+    const raf = window.requestAnimationFrame.bind(window), STEP = 1000 / 60;
+    let inside = false, again = null, before = 0, owed = 0, cost = 8;
+    window.requestAnimationFrame = (f) => {
+      if (f.name !== "MainLoop_runner") return raf(f);
+      if (inside) { again = f; return 0; }
+      return raf((t) => {
+        owed = Math.min(3, owed + (before ? Math.min(200, t - before) : STEP) / STEP);
+        before = t;
+        const from = performance.now();
+        let next = f;
+        inside = true;
+        try {
+          for (let n = 0; next && (n < 1 || owed >= 0.9 && n < 3 && performance.now() - from + cost < 22); ++n) {
+            again = null;
+            const g = next, at = performance.now();
+            --owed;
+            g(t);
+            next = again;
+            step();
+            cost += (performance.now() - at - cost) * 0.1;
+          }
+        } finally { inside = false; }
+        owed = Math.max(-1, Math.min(owed, 1));
+        again = null;
+        show(t);
+        watchPace(t);
+        if (next) window.requestAnimationFrame(next);
+      });
+    };
+  }
+
+  // ---- as big as it goes: what can be seen of the window, bars and notch allowed for
+  let fitted = "";
+  function fit() {
+    const g = $("game"), v = window.visualViewport;
+    if (g.hidden) return;
+    if (scrollX || scrollY) scrollTo(0, 0);
+    let x = 0, y = 0, w = innerWidth, h = innerHeight;
+    if (v) { x = Math.max(0, v.offsetLeft); y = Math.max(0, v.offsetTop); w = v.width; h = v.height; }
+    // On its side, Safari can lay its bar over the top without saying so. What is left is the least height a page can have.
+    const least = $("least").offsetHeight, room = h - least;
+    if ((!v || Math.abs(v.scale - 1) < 0.02) && innerWidth > innerHeight && matchMedia("(pointer:coarse)").matches && !document.fullscreenElement && !standalone() && room > 4 && room < 140) { y += room; h = least; }
+    const now = [x, y, w, h].join();
+    if (now === fitted) return;
+    fitted = now;
+    Object.assign(g.style, { left: x + "px", top: y + "px", right: "auto", bottom: "auto", width: w + "px", height: h + "px" });
+    const pad = getComputedStyle($("safe"));
+    box = { w, h, top: parseFloat(pad.paddingTop) || 0, side: Math.max(parseFloat(pad.paddingLeft) || 0, parseFloat(pad.paddingRight) || 0) };
+    dirty = true;
+  }
+  const standalone = () => navigator.standalone || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
+  for (const o of [window, window.visualViewport]) if (o) for (const e of ["resize", "scroll", "orientationchange", "pageshow"]) o.addEventListener(e, () => { fit(); setTimeout(fit, 150); setTimeout(fit, 700); });
+  setInterval(fit, 500);                                       // Safari doesn't always say when its bars move
+
+  // ---- the controls: bits in, the emulator's joystick out
+  const UP = 1, DOWN = 2, LEFTWARD = 4, RIGHT = 8, FIRE = 16, INPUTS = [[FIRE, 0], [UP, 4], [DOWN, 5], [LEFTWARD, 6], [RIGHT, 7]];
+  const held = { stick: 0, a: 0, keys: 0, tap: 0 }, pads = [0, 0], sent = [0, 0], since = [{}, {}];
+  const KEYS = { ArrowUp: UP, ArrowDown: DOWN, ArrowLeft: LEFTWARD, ArrowRight: RIGHT, KeyW: UP, KeyS: DOWN, KeyA: LEFTWARD, KeyD: RIGHT, KeyZ: FIRE, KeyX: FIRE, Space: FIRE, Enter: FIRE };
+  function send() {
+    if (!app.ready || app.paused) return;
+    const now = performance.now();
+    [held.stick | held.a | held.keys | held.tap | pads[0], pads[1]].forEach((want, port) => {
+      if ((want & 3) === 3) want &= ~3;
+      if ((want & 12) === 12) want &= ~12;
+      for (const [bit, input] of INPUTS) {
+        const on = !!(want & bit), was = !!(sent[port] & bit);
+        if (on === was || was && now - since[port][bit] < 45) continue;      // a tap shorter than the game's look at the stick still counts
+        sent[port] ^= bit;
+        since[port][bit] = now;
+        app.emu.gameManager.simulateInput(port, input, on ? 1 : 0);
+      }
+    });
+  }
+  const letGo = () => { held.stick = held.a = held.keys = held.tap = 0; };
+  // Eight ways. The way it is going holds on a little past its edge, so a thumb near an edge doesn't flicker.
+  const EIGHT = [RIGHT, RIGHT | DOWN, DOWN, DOWN | LEFTWARD, LEFTWARD, LEFTWARD | UP, UP, UP | RIGHT];
+  function ways(x, y, dead, was = 0) {
+    if (Math.hypot(x, y) < (was ? dead * 0.7 : dead)) return 0;
+    const turn = Math.atan2(y, x) / (Math.PI / 4), i = EIGHT.indexOf(was);
+    if (i >= 0) { const off = Math.abs((turn - i + 12) % 8 - 4); if (off < 0.62) return was; }
+    return EIGHT[Math.round(turn) & 7];
+  }
+  // A menu's buttons: the game's own cursor follows the finger, and letting go presses Fire there.
+  const tapped = { on: false, until: 0, finger: null, button: 0 };
+  function touching(e) {
+    const button = tapped.finger === null ? buttonAt(e) : 0;
+    if (!button) return false;
+    tapped.finger = e.pointerId; tapped.button = button;
+    amiga.choose(button);
+    return true;
+  }
+  addEventListener("pointermove", (e) => {
+    if (e.pointerId !== tapped.finger) return;
+    const button = buttonAt(e);
+    if (button && button !== tapped.button) amiga.choose(tapped.button = button);
+  });
+  addEventListener("pointerup", (e) => { if (e.pointerId === tapped.finger) { tapped.finger = null; if (app.ready && !app.paused) choose(tapped.button); } });
+  addEventListener("pointercancel", (e) => { if (e.pointerId === tapped.finger) tapped.finger = null; });
+  function buttonAt(e) {
+    if (!app.ready || stage.match || !app.at) return 0;
+    const b = $("game").getBoundingClientRect(), [l, t, w, h] = app.at;
+    return amiga.button((e.clientX - b.left - l) / w * W, (e.clientY - b.top - t) / h * H);
+  }
+  function choose(button) {
+    amiga.choose(button);
+    tapped.on = true; tapped.until = app.emu.gameManager.getFrameNum() + 9;
+    setTimeout(() => { held.tap = FIRE; send(); }, 40);
+  }
+  const turned = [0, 0];
+  setInterval(() => {
+    let i = 0;
+    pads[0] = pads[1] = 0;
+    for (const p of navigator.getGamepads?.() ?? []) {
+      if (!p || i > 1) continue;
+      const b = (n) => p.buttons[n]?.pressed;
+      pads[i++] = (turned[i - 1] = ways(p.axes[0] || 0, p.axes[1] || 0, 0.35, turned[i - 1])) | (b(12) && UP) | (b(13) && DOWN) | (b(14) && LEFTWARD) | (b(15) && RIGHT) | ((b(0) || b(1) || b(2) || b(7)) && FIRE);
+      if (pads[0]) $("game").classList.add("keys");
+      if (b(9) && !app.start) { app.start = true; if (app.paused) resume(); else pause(); } else if (!b(9)) app.start = false;
+    }
+    send();
+  }, 8);
+  {
+    const zone = $("stick"), ring = $("ring"), REACH = 38, DEAD = 8;
+    let finger = null, cx = 0, cy = 0;
+    $("steer").hidden = setting("steered") === "yes";
+    const move = (e) => {
+      let x = e.clientX - cx, y = e.clientY - cy;
+      const d = Math.hypot(x, y);
+      // Pushed past its reach, the stick comes along, so turning back is quick.
+      if (d > REACH) { cx += x * (1 - REACH / d); cy += y * (1 - REACH / d); x *= REACH / d; y *= REACH / d; }
+      const b = zone.getBoundingClientRect();
+      Object.assign(ring.style, { left: cx - b.left + "px", top: cy - b.top + "px" });
+      ring.style.setProperty("--x", x + "px");
+      ring.style.setProperty("--y", y + "px");
+      held.stick = ways(x, y, DEAD, held.stick);
+      if (held.stick && !$("steer").hidden) { $("steer").hidden = true; setting("steered", "yes"); }
+      send();
+    };
+    const drop = () => { finger = null; held.stick = 0; ring.hidden = true; send(); };
+    zone.addEventListener("pointerdown", (e) => {
+      $("game").classList.remove("keys");
+      if (touching(e)) return;
+      finger = e.pointerId; cx = e.clientX; cy = e.clientY; ring.hidden = false;
+      try { zone.setPointerCapture(finger); } catch {}
+      move(e);
+    });
+    zone.addEventListener("pointermove", (e) => { if (e.pointerId === finger) move(e); });
+    for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) zone.addEventListener(t, (e) => { if (e.pointerId === finger) drop(); });
+    const right = $("fire"), fingers = new Set();
+    const fire = () => { held.a = fingers.size ? FIRE : 0; $("a").classList.toggle("on", !!fingers.size); send(); };
+    right.addEventListener("pointerdown", (e) => {
+      $("game").classList.remove("keys");
+      if (touching(e)) return;
+      fingers.add(e.pointerId); try { right.setPointerCapture(e.pointerId); } catch {}
+      fire();
+    });
+    for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) right.addEventListener(t, (e) => { fingers.delete(e.pointerId); fire(); });
+    // iOS doesn't always say that a finger has gone: every touch is checked against the fingers really there.
+    const check = (e) => {
+      const on = (z) => [...e.touches].filter((t) => z.contains(t.target)).length;
+      if (finger !== null && !on(zone)) drop();
+      if (fingers.size && !on(right)) { fingers.clear(); fire(); }
+    };
+    for (const t of ["touchstart", "touchend", "touchcancel"]) document.addEventListener(t, check, { capture: true, passive: true });
+    for (const z of [zone, right]) for (const t of ["touchstart", "touchmove"]) z.addEventListener(t, (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    for (const t of ["blur", "pagehide", "orientationchange"]) addEventListener(t, () => { fingers.clear(); fire(); drop(); letGo(); });
+  }
+  for (const type of ["keydown", "keyup"]) window.addEventListener(type, (e) => {
+    if ($("game").hidden) return;
+    if (type === "keydown" && e.code === "Escape" && !e.repeat) { if (app.paused) resume(); else pause(); return; }
+    const bit = KEYS[e.code];
+    if (!bit || app.paused) return;
+    e.preventDefault();
+    $("game").classList.add("keys");
+    if (type === "keydown") held.keys |= bit; else held.keys &= ~bit;
+    send();
+  });
+
+  // ---- sound
+  const wake = () => { try { const c = (app.emu.gameManager.Module || app.emu.Module).AL?.currentCtx?.audioCtx; if (c && c.state !== "running") c.resume().catch(() => {}); } catch {} };
+  const tellSound = (on) => { app.emu.muted = !on; app.emu.setVolume(on ? 0.7 : 0); };
+  for (const t of ["pointerdown", "touchend"]) document.addEventListener(t, () => { if (app.emu) wake(); }, { capture: true, passive: true });
+
+  // ---- the menu
+  function pause() {
+    if (!app.ready || app.paused) return;
+    letGo(); pads[0] = pads[1] = 0; send();
+    for (const [bit, input] of INPUTS) for (const port of [0, 1]) if (sent[port] & bit) app.emu.gameManager.simulateInput(port, input, 0);
+    sent[0] = sent[1] = 0;
+    app.paused = true;
+    app.emu.gameManager.toggleMainLoop(0);
+    if (sound) tellSound(false);
+    $("note").textContent = "";
+    $("load").disabled = !place;
+    $("menu").hidden = false;
+    recent = app.emu.gameManager.getState().slice();
+    keep("recent", { core: CORE, state: recent }).catch(() => {});     // the phone may close the page: go on from here next time
+    $("resume").focus({ preventScroll: true });
+  }
+  function resume() {
+    if (!app.paused) return;
+    app.paused = false;
+    $("menu").hidden = true;
+    seen = -1; dirty = true;
+    wake();
+    if (sound) tellSound(true);
+    app.emu.gameManager.toggleMainLoop(1);
+  }
+  const goTo = (state) => { stage.forget(); app.emu.gameManager.loadState(state); };
+  const toggle = (id, f) => $(id).addEventListener("click", () => { f(); labels(); });
+  for (const b of document.querySelectorAll("[data-look]")) b.addEventListener("click", () => setLook(b.dataset.look));
+  $("look").addEventListener("click", () => setLook(LOOKS[(LOOKS.indexOf(look) + 1) % 3]));
+  toggle("motion", () => { smooth = !smooth; setting("motion", smooth ? "on" : "off"); });
+  toggle("wide", () => { wide = !wide; setting("wide", wide ? "on" : "off"); });
+  toggle("money", () => { money = !money; setting("money", money ? "on" : "off"); });
+  toggle("sound", () => { sound = !sound; setting("sound", sound ? "on" : "off"); });
+  $("pause").addEventListener("click", pause);
+  $("resume").addEventListener("click", resume);
+  $("save").addEventListener("click", async () => {
+    place = app.emu.gameManager.getState().slice();
+    $("load").disabled = false;
+    try { await keep("place", place); $("note").textContent = "Saved on this device"; } catch { $("note").textContent = "Saved until you close this page: the browser would not store it"; }
+  });
+  $("load").addEventListener("click", () => { goTo(place); resume(); });
+  $("restart").addEventListener("click", () => { goTo(app.menu); resume(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+
+  $("swap").addEventListener("click", () => { app.side = app.side ? 0 : 1; app.emu.gameManager.setCurrentDisk(app.side); $("note").textContent = "Disk " + (app.side + 1) + " is in the drive"; });
+
+  // ---- the player's files
+  const problem = (t) => { $("problem").hidden = !t; $("problem").textContent = t || ""; };
+  const both = () => disks.length === 2;
+  function ready() {
+    $("play").textContent = both() ? recent ? "Continue" : "Start" : disks.length ? "Choose disk " + (disks[0].side === 1 ? 2 : 1) : "Choose your game";
+    $("anew").hidden = !(both() && recent);
+    $("hint").hidden = both();
+    $("gameState").textContent = both() ? "Both disks are ready" : disks.length ? "Disk " + disks[0].side + " is ready. Now choose the other one." : "";
+  }
+  $("gameFile").addEventListener("change", async (e) => {
+    const files = [...e.target.files];
+    if (!files.length) return;
+    problem();
+    $("play").disabled = true;
+    try {
+      let got = [];
+      for (let i = 0; i < files.length; ++i) got.push(...await Files.disks(files[i].name, new Uint8Array(await files[i].arrayBuffer()), async (p) => {
+        $("gameState").textContent = "Reading the disks: " + Math.round((i + p) / files.length * 100) + "%";
+        await new Promise((r) => setTimeout(r));
+      }));
+      // Disks nobody can tell apart are taken in the order of their names.
+      got.sort((a, b) => a.name.localeCompare(b.name));
+      if (got.length === 2 && got.some((d) => !d.side)) got.forEach((d, i) => { d.side = i + 1; });
+      const have = both() ? [] : disks, one = (n) => got.find((d) => d.side === n) || have.find((d) => d.side === n);
+      const now = [one(1), one(2)].filter(Boolean);
+      if (!now.length) throw new Error("That doesn't look like Sensible World of Soccer: this page needs its two Amiga disks.");
+      disks = now;
+      recent = place = null;
+      for (const k of ["menu", "recent", "place"]) await drop(k);
+      let stored = true;
+      await keep("disks", disks).catch(() => { stored = false; });
+      ready();
+      if (!stored) $("gameState").textContent += ". The browser would not store them, so choose them again next time.";
+      navigator.storage?.persist?.().catch(() => {});
+    } catch (x) { ready(); problem(x.message); }
+    $("play").disabled = false;
+    e.target.value = "";
+  });
+  $("change").addEventListener("click", () => $("gameFile").click());
+  $("play").addEventListener("click", () => { if (both()) launch(true); else $("gameFile").click(); });
+  $("anew").addEventListener("click", () => launch(false));
+
+  // ---- the emulator
+  const script = (src) => new Promise((yes, no) => { const s = document.createElement("script"); s.src = src; s.onload = yes; s.onerror = () => no(new Error("Could not load " + src + ".")); document.head.append(s); });
+  const done = (part, text) => { $("done").style.setProperty("--done", part); if (text) $("waitText").textContent = text; };
+  async function bytes(url, total) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error("Could not load " + url + ".");
+    if (!r.body) return new Uint8Array(await r.arrayBuffer());
+    const from = r.body.getReader(), parts = [];
+    let n = 0;
+    for (;;) { const { done: end, value } = await from.read(); if (end) break; parts.push(value); n += value.length; done(0.4 * Math.min(1, n / total)); }
+    const out = new Uint8Array(n);
+    let to = 0;
+    for (const p of parts) { out.set(p, to); to += p.length; }
+    return out;
+  }
+  const CORE = "puae-4";                                       // a saved place only fits the core that made it
+  async function launch(goOn) {
+    problem();
+    if (!view) return problem("This browser can't draw the game: it needs WebGL 2 (iOS 15 or newer).");
+    $("play").disabled = $("anew").disabled = true;
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}     // heard with the ring switch on silent
+    if (!standalone() && matchMedia("(pointer:coarse)").matches) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
+    $("setup").hidden = true;
+    $("game").hidden = false;
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.background = "#000";
+    fit();
+    try {
+      // The first disk's own check needs a drive at its true speed; play() turns it up after that.
+      // Blits are finished at once: the game unpacks files where it has just drawn, without waiting for the
+      // drawing to end, and on this Amiga the two would otherwise meet and spoil the larger leagues.
+      const options = { puae_immediate_blits: "immediate", puae_kickstart: "aros", puae_model: "A500", puae_chipmem_size: "2", puae_crop: "disabled", puae_video_resolution: "lores", puae_video_vresolution: "single", puae_video_aspect: "1:1", puae_floppy_speed: "100", puae_floppy_sound: "100", puae_floppy_multidrive: "disabled" };
+      const [wasm, menu, kept2] = await Promise.all([bytes("core/puae_libretro.wasm", 29117837), kept("menu"), kept("place")]);
+      place = kept2 || null;
+      const css = document.createElement("link");
+      css.rel = "stylesheet"; css.href = "ejs/emulator.css";
+      document.head.append(css);
+      for (const f of ["emulator", "nipplejs", "shaders", "storage", "gamepad", "GameManager", "compression"]) await script("ejs/src/" + f + ".js");
+      await script("core/puae_libretro.js");
+      const runtime = window.EJS_Runtime, P = EmulatorJS.prototype;
+      window.EJS_Runtime = (o) => { o.wasmBinary = wasm; return runtime(o); };
+      P.downloadGameCore = function () {
+        this.defaultCoreOpts = { supportsMouse: true, file: "PUAE/PUAE.opt", settings: options };
+        this.extensions = ["m3u"]; this.coreName = "puae"; this.saveFileExt = "nvr"; this.repository = "https://github.com/EmulatorJS/libretro-uae"; this.enableMouseLock = false;
+        this.initModule(wasm);
+      };
+      P.checkForUpdates = () => {};
+      EJS_GameManager.prototype.getDiskCount = () => 1;        // the page changes the disks itself
+      if (!window.indexedDB) EJS_GameManager.prototype.mountFileSystems = async function () { this.mkdir("/data"); this.mkdir("/data/saves"); };
+      const names = disks.map((d, i) => "disk" + (i + 1) + "." + d.ext), list = new TextEncoder().encode(names.join("\n") + "\n");
+      P.checkCompression = async (d, m, each) => { disks.forEach((x, i) => each(names[i], x.data)); each("SWOS.m3u", list); return {}; };
+      // Keep each drawn frame readable.
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (t, o) { return getContext.call(this, t, /webgl/.test(t) && this !== canvas ? { ...o, preserveDrawingBuffer: true } : o); };
+      done(0.4, "Starting the Amiga");
+      const emu = app.emu = window.EJS_emulator = new EmulatorJS("#gamebox", {
+        gameUrl: new File([list], "SWOS.m3u"), gameName: "SWOS", dataPath: "ejs/", system: "puae", startOnLoad: true, threads: false,
+        disableLocalStorage: true, disableDatabases: true, color: "#e4002b", backgroundColor: "#000", defaultControllers: { 0: {}, 1: {}, 2: {}, 3: {} },
+        defaultOptions: { ...options, "save-state-location": "browser" },
+        buttonOpts: { netplay: false, cheat: false, cacheManager: false, screenshot: false, screenRecord: false, saveSavFiles: false, loadSavFiles: false }, shaders: {},
+      });
+      emu.on("start", () => {
+        emu.canvas.width = FW; emu.canvas.height = FH;
+        gl = emu.canvas.getContext("webgl2") || emu.canvas.getContext("webgl");
+        emu.setVolume(0);
+        boot(menu && menu.core === CORE ? menu.state : null, goOn && recent);
+      });
+    } catch (e) { console.error(e); failed(e.message); }
+  }
+  function failed(text) {
+    $("waitText").textContent = text + " Reload the page to try again.";
+    $("done").hidden = true;
+  }
+
+  // From power on to the main menu, as fast as it goes: once. After that the menu is kept, and comes at once.
+  const LOGO = 4700, MENU = 9000, LIMIT = 20000;               // frames: the first logo; about when the menu is there; no longer than this
+  function boot(menu, last) {
+    const gm = app.emu.gameManager;
+    if (menu) {
+      gm.loadState(menu);
+      const from = gm.getFrameNum();
+      const t = setInterval(() => {
+        if (Math.abs(gm.getFrameNum() - from) < 8) return;
+        clearInterval(t);
+        if (!amiga.find()) { drop("menu"); return boot(null, last); }
+        app.side = 1;
+        if (last) gm.loadState(last);
+        play(menu);
+      }, 30);
+      return;
+    }
+    gm.setFastForwardRatio(0);
+    gm.toggleFastForward(1);
+    // Fire goes past the credits and the title, until the game asks for its second disk.
+    let pressed = LOGO, down = false, looked = 0, second = false, there = 0;
+    const press = (on, n) => { down = on; pressed = n; gm.simulateInput(0, 0, on ? 1 : 0); };
+    const t = setInterval(() => {
+      const n = gm.getFrameNum();
+      done(0.4 + 0.6 * Math.min(1, n / MENU), "Loading from the floppies, this once");
+      if (down ? n - pressed > 9 : !second && n - pressed > 110) press(!down, n);
+      if (n < LOGO || n - looked < 24) return;
+      looked = n;
+      const s = amiga.stage();
+      if (s === "disk 2" && !second) { second = true; app.side = 1; gm.setCurrentDisk(1); if (down) press(false, n); }
+      if (s === "menu") {
+        there ||= n;
+        if (n - there < 60) return;
+        clearInterval(t);
+        gm.toggleFastForward(0);
+        if (amiga.find()) amiga.tidy();
+        const state = gm.getState().slice();
+        keep("menu", { core: CORE, state }).catch(() => {});
+        return play(state);
+      }
+      // Another version of the disks, perhaps: hand it over as it is.
+      if (n > LIMIT) { clearInterval(t); gm.toggleFastForward(0); if (down) press(false, n); $("swap").hidden = false; play(gm.getState().slice()); }
+    }, 20);
+  }
+  function play(menu) {
+    app.menu = menu;
+    app.ready = true;
+    app.emu.gameManager.setVariable("puae_floppy_speed", "800");       // shorter waits for the disk; the game's own pace is not touched
+    tellSound(sound);
+    $("wait").hidden = true;
+    stage.forget();
+    fit();
+  }
+
+  labels();
+  $("home").hidden = !!standalone();
+  Promise.all([kept("disks"), kept("recent")]).then(([d, r]) => { if (d && !disks.length) { disks = d; recent = r && r.core === CORE ? r.state : null; ready(); } });
+  if ("serviceWorker" in navigator && /^http/.test(location.protocol) && !/claude/.test(location.hostname)) navigator.serviceWorker.register("sw.js").catch(() => {});
+  return Object.assign(app, { setLook, stage, amiga, view, held, get picture() { return picture; } });
+})();
+window.App = App;
