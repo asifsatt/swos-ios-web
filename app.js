@@ -24,7 +24,7 @@ const App = (() => {
     enhanced: "HD with real grass, floodlights, soft shadows, richer colours and smoother running.",
   };
   let look = LOOKS.includes(setting("look")) ? setting("look") : "enhanced";
-  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off";
+  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off", help = setting("help") !== "off";
   // The controls as the player likes them: Fire's size, how clearly it shows, where it is; how far the stick goes; which hand.
   const LIKES = { size: 100, show: 60, up: 0, side: 0, feel: 100, left: 0 };
   let likes = { ...LIKES };
@@ -38,6 +38,7 @@ const App = (() => {
     $("wide").textContent = "View: " + (wide ? "whole screen" : "original");
     $("money").textContent = "Career money: " + (money ? "unlimited" : "normal");
     $("mark").textContent = "Player marker: " + (mark ? "on" : "off");
+    $("help").textContent = "Ball help: " + (help ? "on" : "off");
     $("quick").hidden = $("again").hidden = !quick;
     if (quick) $("again").textContent = "Quick friendly: " + quick.title;
     $("sound").textContent = "Sound: " + (sound ? "on" : "off");
@@ -73,6 +74,7 @@ const App = (() => {
     ++app.stats.steps;
     grab();
     if (amiga.found) stage.step(n, picture);
+    lead(n);
     if (money && !(n % 10)) amiga.money();
     if (n >= tapped.until && tapped.on) { tapped.on = false; held.tap = 0; send(); }
     // The first team picked is the player's: pressed once more, when Fire has been let go.
@@ -186,9 +188,11 @@ const App = (() => {
     [held.stick | held.a | held.keys | held.tap | pads[0], pads[1]].forEach((want, port) => {
       if ((want & 3) === 3) want &= ~3;
       if ((want & 12) === 12) want &= ~12;
+      if (!port) { wanted = want; if (led && (want & 15) === led.from) want = want & ~15 | led.to; }
       for (const [bit, input] of INPUTS) {
         const on = !!(want & bit), was = !!(sent[port] & bit);
-        if (on === was || was && now - since[port][bit] < 45) continue;      // a tap shorter than the game's look at the stick still counts
+        // A tap shorter than the game's look at the stick still counts. A turn, though, is whole at once: nothing of the old way stays.
+        if (on === was || was && now - since[port][bit] < 45 && (bit === FIRE || !(want & 15))) continue;
         sent[port] ^= bit;
         since[port][bit] = now;
         app.emu.gameManager.simulateInput(port, input, on ? 1 : 0);
@@ -203,6 +207,32 @@ const App = (() => {
     const turn = Math.atan2(y, x) / (Math.PI / 4), i = EIGHT.indexOf(was);
     if (i >= 0) { const off = Math.abs((turn - i + 12) % 8 - 4); if (off < 0.62) return was; }
     return EIGHT[Math.round(turn) & 7];
+  }
+  // ---- help with reaching the ball
+  // Running roughly at a loose ball nearby, the man takes that one of the eight ways, the one asked for or a neighbour
+  // of it, that leads to where he can first meet it. Never with the ball, nor after a kick, whose bend is the stick's.
+  let wanted = 0, led = null, ball = null, quiet = 0;
+  function lead(n) {
+    const was = ball, from = wanted & 15, i = EIGHT.indexOf(from);
+    ball = help && stage?.match && !stage.replay ? stage.scene.chase() : null;
+    if (ball && (ball.has || Math.hypot(ball.bx - ball.x, ball.by - ball.y) < 5)) quiet = n + 12;
+    if (ball && wanted & FIRE && n < quiet + 12) quiet = n + 45;
+    const old = led;
+    led = null;
+    if (!ball || !was || i < 0 || n < quiet || ball.bz > 14) return;
+    const dx = ball.bx - ball.x, dy = ball.by - ball.y, vx = ball.bx - was.bx, vy = ball.by - was.by;
+    if (Math.hypot(dx, dy) > 90 || Math.hypot(vx, vy) > 12) return;         // too far, or put there by the game
+    // Where he can first meet it: he runs about 2.1 a step, and the ball loses 0.02 of its speed at each.
+    const fast = Math.hypot(vx, vy);
+    let t = 0, tx = dx, ty = dy, v = fast;
+    while (Math.hypot(tx, ty) > 2.1 * t + 4) {
+      if (++t > 70) return;
+      if (fast && (v = Math.max(0, v - 0.02))) { tx += vx / fast * v; ty += vy / fast * v; }
+    }
+    const off = ((Math.atan2(ty, tx) / (Math.PI / 4) - i + 12) % 8 + 8) % 8 - 4;      // in eighths of a turn from the way asked for
+    if (Math.abs(off) > 1.7) return;                                                  // he is being sent elsewhere
+    const k = off > 0 ? 1 : -1, to = EIGHT[i + k & 7];
+    if (Math.abs(off) > (old && old.from === from && old.to === to ? 0.42 : 0.55)) led = { from, to };
   }
   // A menu's buttons: the game's own cursor follows the finger, and letting go presses Fire there.
   const tapped = { on: false, until: 0, finger: null, button: 0 };
@@ -255,7 +285,7 @@ const App = (() => {
     send();
   }, 8);
   {
-    const zone = $("stick"), ring = $("ring"), reach = () => 38 * 100 / likes.feel, DEAD = 8;
+    const zone = $("stick"), ring = $("ring"), reach = () => 27 * 100 / likes.feel, DEAD = 7;
     let finger = null, cx = 0, cy = 0;
     $("steer").hidden = setting("steered") === "yes";
     const move = (e) => {
@@ -265,9 +295,11 @@ const App = (() => {
       if (d > REACH) { cx += x * (1 - REACH / d); cy += y * (1 - REACH / d); x *= REACH / d; y *= REACH / d; }
       const b = zone.getBoundingClientRect();
       Object.assign(ring.style, { left: cx - b.left + "px", top: cy - b.top + "px" });
-      ring.style.setProperty("--x", x + "px");
-      ring.style.setProperty("--y", y + "px");
       held.stick = ways(x, y, DEAD * 100 / likes.feel, held.stick);
+      // The knob clicks into the way it gives, so what shows is what the man does.
+      const i = EIGHT.indexOf(held.stick), a = i * Math.PI / 4;
+      ring.style.setProperty("--x", (i < 0 ? 0 : Math.cos(a) * 34) + "px");
+      ring.style.setProperty("--y", (i < 0 ? 0 : Math.sin(a) * 34) + "px");
       if (held.stick && !$("steer").hidden) { $("steer").hidden = true; setting("steered", "yes"); }
       send();
     };
@@ -390,6 +422,7 @@ const App = (() => {
   toggle("sound", () => { sound = !sound; setting("sound", sound ? "on" : "off"); });
   $("pause").addEventListener("click", pause);
   $("resume").addEventListener("click", resume);
+  toggle("help", () => { help = !help; setting("help", help ? "on" : "off"); led = null; });
   toggle("mark", () => { mark = !mark; setting("mark", mark ? "on" : "off"); });
   $("restart").addEventListener("click", async () => { await setAside(); goTo(app.menu); resume(); });
   $("quick").addEventListener("click", async () => { await setAside(); goTo(quick.state); resume(); kickOff(); });
@@ -694,6 +727,6 @@ const App = (() => {
     ready(); labels();
   });
   if ("serviceWorker" in navigator && /^http/.test(location.protocol) && !/claude/.test(location.hostname)) navigator.serviceWorker.register("sw.js").catch(() => {});
-  return Object.assign(app, { setLook, stage, amiga, view, held, get picture() { return picture; } });
+  return Object.assign(app, { setLook, stage, amiga, view, held, get picture() { return picture; }, get led() { return led; } });
 })();
 window.App = App;

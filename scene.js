@@ -81,6 +81,15 @@ const Scene = (() => {
       return { n: now.n, x: r.x, y: r.y, list, colours: now.colours, own: [] };
     }
 
+    // ---- for the help with reaching the ball: the first player's man, the ball, and how both move
+    const POSSESSION = 40;
+    function chase() {
+      if (long(TEAMS[0]) !== TEAMS[1] || long(TEAMS[1]) !== TEAMS[0]) return null;
+      const t = TEAMS.find((a) => word(a + 4) === 1), p = t && long(t + 32);
+      if (!p || !good(p)) return null;
+      return { p, has: !!word(t + POSSESSION), x: fixed(p + 0x1e), y: fixed(p + 0x22), bx: fixed(BALL + 0x1e), by: fixed(BALL + 0x22), bz: fixed(BALL + 0x26) };
+    }
+
     // ---- one picture's worth of the game
     function state(n) {
       const list = [], graphics = long(GRAPHICS);
@@ -156,7 +165,7 @@ const Scene = (() => {
       for (let i = 0; i < W * H; ++i) if ((real[i] & 0xf0f0f0) === key[again[i]]) over[i] = 0; else { over[i] = real[i] | 0xff000000; ++n; }
       return n;
     }
-    return { refresh, look, state, tape, record, played, settle, draw, compare, over, full, ground, again, word, long, byte, get version() { return version; } };
+    return { refresh, look, state, chase, tape, record, played, settle, draw, compare, over, full, ground, again, word, long, byte, get version() { return version; } };
   }
   return { create, W, H, PW, PH, BALL, BALL_SHADOW };
 })();

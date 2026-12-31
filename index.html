@@ -49,7 +49,8 @@ details p{color:var(--steel)}
 #anew,#again{width:100%;margin-top:8px}
 .zone{position:absolute;top:0;bottom:0;touch-action:none}#stick{left:0;width:50%}#fire{right:0;width:50%}
 #ring{position:absolute;width:112px;height:112px;margin:-56px 0 0 -56px;border:2px solid #fff4;border-radius:50%;pointer-events:none}
-#ring::after{content:"";position:absolute;left:33px;top:33px;width:42px;height:42px;border-radius:50%;background:#fff5;transform:translate(var(--x,0),var(--y,0))}
+#ring::after{content:"";position:absolute;left:33px;top:33px;width:42px;height:42px;border-radius:50%;background:#fff5;transform:translate(var(--x,0),var(--y,0));transition:transform .05s}
+#ring::before{content:"";position:absolute;inset:4px;border-radius:50%;background:repeating-conic-gradient(from -5deg,#fffb 0 10deg,#0000 10deg 45deg);-webkit-mask:radial-gradient(closest-side,#0000 88%,#000 89%);mask:radial-gradient(closest-side,#0000 88%,#000 89%)}
 #steer{position:absolute;left:0;right:0;bottom:22%;text-align:center;font-size:14px;color:#fff;pointer-events:none;padding:0 20px;text-shadow:0 1px 3px #000}
 #a{position:absolute;width:112px;height:112px;border-radius:50%;padding:0;font-size:22px;background:#e4002b;color:#fff;display:grid;place-items:center;font-weight:700;pointer-events:none;right:calc(50% - 56px);top:66%}
 #a.on{background:#ff5f78;transform:scale(.95)}
@@ -120,6 +121,7 @@ details p{color:var(--steel)}
     <details><summary>Controls and saving</summary>
       <p>Slide your left thumb anywhere on the left half to run. Fire is anywhere on the right half: tap to pass, hold to shoot, and steer just after the kick to bend the ball. In the menus, touch the button you want.</p>
       <p>A yellow ring shows the player you control, and an arrow points to him or to the ball when they are off the screen. Under Pause, Controls has the size and place of Fire, the feel of the stick, and a left-handed layout.</p>
+      <p>The stick clicks into the original’s eight directions. Ball help, also under Pause, steers a man who is running roughly at a loose ball so that he meets it.</p>
       <p>Controllers work, and a second one is player 2. On a keyboard use the arrows and Z or Space, and Escape to pause.</p>
       <p>Pausing keeps your place, and so does leaving the page. Saved places, under Pause, keeps four more that you choose, and the one you left for a new start. The game's own Save screens want an extra floppy, so use these instead.</p>
       <p><button id="change">Change the disks</button></p></details>
@@ -150,6 +152,7 @@ details p{color:var(--steel)}
   <button id="money"></button>
   <button id="sound"></button>
   <button id="mark"></button>
+  <button id="help"></button>
   <button data-open="taste">Controls</button>
   <button data-open="saves">Saved places</button>
   <button id="restart">Main menu</button>
