@@ -24,9 +24,9 @@ const App = (() => {
     enhanced: "HD with real grass, floodlights, soft shadows, richer colours and smoother running.",
   };
   let look = LOOKS.includes(setting("look")) ? setting("look") : "enhanced";
-  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off", help = setting("help") !== "off";
+  let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off", help = ["off", "light"].includes(setting("help")) ? setting("help") : "strong";
   // The controls as the player likes them: Fire's size, how clearly it shows, where it is; how far the stick goes; which hand.
-  const LIKES = { size: 100, show: 60, up: 0, side: 0, feel: 100, left: 0 };
+  const LIKES = { size: 100, show: 60, up: 0, side: 0, feel: 60, left: 0 };
   let likes = { ...LIKES };
   try { const got = JSON.parse(setting("likes") || "{}"); for (const k in LIKES) if (Number.isFinite(got[k])) likes[k] = got[k]; } catch {}
   function labels() {
@@ -38,7 +38,7 @@ const App = (() => {
     $("wide").textContent = "View: " + (wide ? "whole screen" : "original");
     $("money").textContent = "Career money: " + (money ? "unlimited" : "normal");
     $("mark").textContent = "Player marker: " + (mark ? "on" : "off");
-    $("help").textContent = "Ball help: " + (help ? "on" : "off");
+    $("help").textContent = "Ball help: " + help;
     $("quick").hidden = $("again").hidden = !quick;
     if (quick) $("again").textContent = "Quick friendly: " + quick.title;
     $("sound").textContent = "Sound: " + (sound ? "on" : "off");
@@ -209,30 +209,55 @@ const App = (() => {
     return EIGHT[Math.round(turn) & 7];
   }
   // ---- help with reaching the ball
-  // Running roughly at a loose ball nearby, the man takes that one of the eight ways, the one asked for or a neighbour
-  // of it, that leads to where he can first meet it. Never with the ball, nor after a kick, whose bend is the stick's.
-  let wanted = 0, led = null, ball = null, quiet = 0;
+  // The man takes that one of the eight ways that leads to where he can first meet the ball, or the opponent who has it.
+  // Light: when he is sent roughly there, and one way over at most. Strong: from further off, up to two ways over, and
+  // by himself while the stick is let go. Never with the ball, nor right after a kick, whose bend is the stick's.
+  let wanted = 0, led = null, ball = null, trail = [], quiet = 0, theirs = -99, kicked = 0, kicker = 0;
   function lead(n) {
-    const was = ball, from = wanted & 15, i = EIGHT.indexOf(from);
-    ball = help && stage?.match && !stage.replay ? stage.scene.chase() : null;
-    if (ball && (ball.has || Math.hypot(ball.bx - ball.x, ball.by - ball.y) < 5)) quiet = n + 12;
-    if (ball && wanted & FIRE && n < quiet + 12) quiet = n + 45;
-    const old = led;
+    const was = ball, from = wanted & 15, i = EIGHT.indexOf(from), strong = help === "strong", old = led;
+    ball = help !== "off" && stage?.match && !stage.replay ? stage.scene.chase() : null;
     led = null;
-    if (!ball || !was || i < 0 || n < quiet || ball.bz > 14) return;
-    const dx = ball.bx - ball.x, dy = ball.by - ball.y, vx = ball.bx - was.bx, vy = ball.by - was.by;
-    if (Math.hypot(dx, dy) > 90 || Math.hypot(vx, vy) > 12) return;         // too far, or put there by the game
-    // Where he can first meet it: he runs about 2.1 a step, and the ball loses 0.02 of its speed at each.
-    const fast = Math.hypot(vx, vy);
-    let t = 0, tx = dx, ty = dy, v = fast;
-    while (Math.hypot(tx, ty) > 2.1 * t + 4) {
-      if (++t > 70) return;
-      if (fast && (v = Math.max(0, v - 0.02))) { tx += vx / fast * v; ty += vy / fast * v; }
+    if (!ball) { trail = []; return; }
+    const dx = ball.bx - ball.x, dy = ball.by - ball.y, far = Math.hypot(dx, dy), near = ball.has || !ball.theirs && far < 5;
+    if (wanted & FIRE && (near || n < quiet) && n >= kicked) { kicked = n + 45; kicker = ball.p; }
+    if (near) quiet = n + (strong ? 6 : 12);
+    // A pass on its way to another man of ours: he may go to meet it once the bend is over.
+    if (strong && ball.p !== kicker && kicked - n < 25) kicked = Math.min(kicked, n);
+    if (!was || near) trail = [];
+    if (!was || n < kicked || n < quiet && !(strong && ball.theirs && !near) || ball.bz > (strong ? 22 : 14)) return;
+    let vx = ball.bx - was.bx, vy = ball.by - was.by, fast = Math.hypot(vx, vy);
+    if (fast > 12 || ball.theirs !== was.theirs) trail = [];                // put there by the game, or a new man has it
+    trail.push([ball.bx, ball.by]); if (trail.length > 7) trail.shift();
+    // Our own half with the ball theirs: he is to be cut off, so our man may come from far and turn further from the thumb.
+    // The same for a pass between two of them.
+    if (ball.theirs) theirs = n; else if (near) theirs = -99;
+    const guard = strong && n - theirs < 60 && Math.abs(ball.by - ball.goal) < 320;
+    if (far > (strong ? guard ? 320 : i < 0 ? 120 : 170 : 90) || fast > 12) return;
+    // An opponent keeps to his line: his last six steps together tell it far better than the last one, for the ball hops at his feet.
+    if (strong && ball.theirs && trail.length > 2) {
+      const k = trail.length - 1; vx = (ball.bx - trail[0][0]) / k; vy = (ball.by - trail[0][1]) / k; fast = Math.hypot(vx, vy);
     }
-    const off = ((Math.atan2(ty, tx) / (Math.PI / 4) - i + 12) % 8 + 8) % 8 - 4;      // in eighths of a turn from the way asked for
-    if (Math.abs(off) > 1.7) return;                                                  // he is being sent elsewhere
-    const k = off > 0 ? 1 : -1, to = EIGHT[i + k & 7];
-    if (Math.abs(off) > (old && old.from === from && old.to === to ? 0.42 : 0.55)) led = { from, to };
+    if (i < 0 && (!strong || fast < 0.2)) return;                           // a ball lying still is nobody's to run at unasked
+    // Where he can first meet it: he runs about 2.1 a step, and a loose ball loses 0.02 of its speed at each.
+    // Cutting off, he is to be there a little before it.
+    const early = guard && ball.theirs && far > 16 ? 8 : -4;
+    let t = 0, tx = dx, ty = dy, v = fast;
+    while (Math.hypot(tx, ty) > 2.1 * t - early) {
+      if (++t > 70) {
+        if (!strong) return;
+        // Not to be caught: back between the ball and our goal.
+        if (guard) { tx = dx + vx * 25; ty = dy + vy * 25; tx += (336 - ball.x - tx) * 0.4; ty += (ball.goal - ball.y - ty) * 0.4; }
+        break;
+      }
+      if (fast && (ball.theirs || (v = Math.max(0, v - 0.02)))) { tx += vx / fast * v; ty += vy / fast * v; }
+    }
+    const turn = Math.atan2(ty, tx) / (Math.PI / 4), away = (k) => ((turn - k + 12) % 8 + 8) % 8 - 4;   // in eighths of a turn
+    if (i >= 0 && Math.abs(away(i)) > (guard ? 3.2 : strong ? 2.6 : 1.7)) return;         // he is being sent elsewhere
+    // The way taken already holds on a little past its edge.
+    let k = old && old.from === from ? EIGHT.indexOf(old.to) : i;
+    if (k < 0 || Math.abs(away(k)) > 0.58) k = Math.round(turn) & 7;
+    if (!strong && i >= 0 && k !== i) k = i + (away(i) > 0 ? 1 : -1) & 7;
+    if (k !== i) led = { from, to: EIGHT[k] };
   }
   // A menu's buttons: the game's own cursor follows the finger, and letting go presses Fire there.
   const tapped = { on: false, until: 0, finger: null, button: 0 };
@@ -422,7 +447,7 @@ const App = (() => {
   toggle("sound", () => { sound = !sound; setting("sound", sound ? "on" : "off"); });
   $("pause").addEventListener("click", pause);
   $("resume").addEventListener("click", resume);
-  toggle("help", () => { help = !help; setting("help", help ? "on" : "off"); led = null; });
+  toggle("help", () => { help = { strong: "light", light: "off", off: "strong" }[help]; setting("help", help); led = null; });
   toggle("mark", () => { mark = !mark; setting("mark", mark ? "on" : "off"); });
   $("restart").addEventListener("click", async () => { await setAside(); goTo(app.menu); resume(); });
   $("quick").addEventListener("click", async () => { await setAside(); goTo(quick.state); resume(); kickOff(); });
@@ -727,6 +752,6 @@ const App = (() => {
     ready(); labels();
   });
   if ("serviceWorker" in navigator && /^http/.test(location.protocol) && !/claude/.test(location.hostname)) navigator.serviceWorker.register("sw.js").catch(() => {});
-  return Object.assign(app, { setLook, stage, amiga, view, held, get picture() { return picture; }, get led() { return led; } });
+  return Object.defineProperty(Object.assign(app, { setLook, stage, amiga, view, held, get picture() { return picture; } }), "led", { get: () => led });
 })();
 window.App = App;

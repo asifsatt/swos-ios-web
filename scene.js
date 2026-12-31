@@ -82,12 +82,13 @@ const Scene = (() => {
     }
 
     // ---- for the help with reaching the ball: the first player's man, the ball, and how both move
-    const POSSESSION = 40;
+    const POSSESSION = 40, MEN = 0xc1cc2e, MAN = 110;      // eleven men and eleven, each side's keeper first
     function chase() {
       if (long(TEAMS[0]) !== TEAMS[1] || long(TEAMS[1]) !== TEAMS[0]) return null;
       const t = TEAMS.find((a) => word(a + 4) === 1), p = t && long(t + 32);
       if (!p || !good(p)) return null;
-      return { p, has: !!word(t + POSSESSION), x: fixed(p + 0x1e), y: fixed(p + 0x22), bx: fixed(BALL + 0x1e), by: fixed(BALL + 0x22), bz: fixed(BALL + 0x26) };
+      const keeper = MEN + (p >= MEN + 11 * MAN ? 11 * MAN : 0);
+      return { p, goal: fixed(keeper + 0x22) < PH / 2 ? 129 : 769, has: !!word(t + POSSESSION), theirs: !!word(long(t) + POSSESSION), x: fixed(p + 0x1e), y: fixed(p + 0x22), bx: fixed(BALL + 0x1e), by: fixed(BALL + 0x22), bz: fixed(BALL + 0x26) };
     }
 
     // ---- one picture's worth of the game
