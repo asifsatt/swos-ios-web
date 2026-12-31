@@ -26,7 +26,7 @@ const App = (() => {
   let look = LOOKS.includes(setting("look")) ? setting("look") : "enhanced";
   let smooth = setting("motion") !== "off", wide = setting("wide") !== "off", sound = setting("sound") !== "off", money = setting("money") !== "off", mark = setting("mark") !== "off", help = ["off", "light"].includes(setting("help")) ? setting("help") : "strong";
   // The controls as the player likes them: Fire's size, how clearly it shows, where it is; how far the stick goes; which hand.
-  const LIKES = { size: 100, show: 60, up: 0, side: 0, feel: 60, left: 0 };
+  const LIKES = { size: 100, show: 60, up: 0, side: 0, sense: 50, left: 0 };
   let likes = { ...LIKES };
   try { const got = JSON.parse(setting("likes") || "{}"); for (const k in LIKES) if (Number.isFinite(got[k])) likes[k] = got[k]; } catch {}
   function labels() {
@@ -202,16 +202,16 @@ const App = (() => {
   const letGo = () => { held.stick = held.a = held.keys = held.tap = 0; };
   // Eight ways. The way it is going holds on a little past its edge, so a thumb near an edge doesn't flicker.
   const EIGHT = [RIGHT, RIGHT | DOWN, DOWN, DOWN | LEFTWARD, LEFTWARD, LEFTWARD | UP, UP, UP | RIGHT];
-  function ways(x, y, dead, was = 0) {
+  function ways(x, y, dead, was = 0, hold = 0.62) {
     if (Math.hypot(x, y) < (was ? dead * 0.7 : dead)) return 0;
     const turn = Math.atan2(y, x) / (Math.PI / 4), i = EIGHT.indexOf(was);
-    if (i >= 0) { const off = Math.abs((turn - i + 12) % 8 - 4); if (off < 0.62) return was; }
+    if (i >= 0) { const off = Math.abs((turn - i + 12) % 8 - 4); if (off < hold) return was; }
     return EIGHT[Math.round(turn) & 7];
   }
   // ---- help with reaching the ball
   // The man takes that one of the eight ways that leads to where he can first meet the ball, or the opponent who has it.
-  // Light: when he is sent roughly there, and one way over at most. Strong: from further off, up to two ways over, and
-  // by himself while the stick is let go. Never with the ball, nor right after a kick, whose bend is the stick's.
+  // Light: when he is sent roughly there, and one way over at most. Strong: whatever the stick says, from anywhere,
+  // as long as the ball is moving. Never with the ball, nor right after a kick, whose bend is the stick's.
   let wanted = 0, led = null, ball = null, trail = [], quiet = 0, theirs = -99, kicked = 0, kicker = 0;
   function lead(n) {
     const was = ball, from = wanted & 15, i = EIGHT.indexOf(from), strong = help === "strong", old = led;
@@ -224,20 +224,20 @@ const App = (() => {
     // A pass on its way to another man of ours: he may go to meet it once the bend is over.
     if (strong && ball.p !== kicker && kicked - n < 25) kicked = Math.min(kicked, n);
     if (!was || near) trail = [];
-    if (!was || n < kicked || n < quiet && !(strong && ball.theirs && !near) || ball.bz > (strong ? 22 : 14)) return;
+    if (!was || !(strong && ball.theirs && !near) && (n < kicked || n < quiet) || !strong && ball.bz > 14) return;
     let vx = ball.bx - was.bx, vy = ball.by - was.by, fast = Math.hypot(vx, vy);
     if (fast > 12 || ball.theirs !== was.theirs) trail = [];                // put there by the game, or a new man has it
     trail.push([ball.bx, ball.by]); if (trail.length > 7) trail.shift();
-    // Our own half with the ball theirs: he is to be cut off, so our man may come from far and turn further from the thumb.
+    // Our own half with the ball theirs: he is to be cut off, so our man is to be there before him.
     // The same for a pass between two of them.
     if (ball.theirs) theirs = n; else if (near) theirs = -99;
     const guard = strong && n - theirs < 60 && Math.abs(ball.by - ball.goal) < 320;
-    if (far > (strong ? guard ? 320 : i < 0 ? 120 : 170 : 90) || fast > 12) return;
+    if (!strong && far > 90 || fast > 12) return;
     // An opponent keeps to his line: his last six steps together tell it far better than the last one, for the ball hops at his feet.
     if (strong && ball.theirs && trail.length > 2) {
       const k = trail.length - 1; vx = (ball.bx - trail[0][0]) / k; vy = (ball.by - trail[0][1]) / k; fast = Math.hypot(vx, vy);
     }
-    if (i < 0 && (!strong || fast < 0.2)) return;                           // a ball lying still is nobody's to run at unasked
+    if (i < 0 && (!strong || fast < 0.2)) return;                            // a ball lying still is nobody's to run at unasked
     // Where he can first meet it: he runs about 2.1 a step, and a loose ball loses 0.02 of its speed at each.
     // Cutting off, he is to be there a little before it.
     const early = guard && ball.theirs && far > 16 ? 8 : -4;
@@ -252,7 +252,7 @@ const App = (() => {
       if (fast && (ball.theirs || (v = Math.max(0, v - 0.02)))) { tx += vx / fast * v; ty += vy / fast * v; }
     }
     const turn = Math.atan2(ty, tx) / (Math.PI / 4), away = (k) => ((turn - k + 12) % 8 + 8) % 8 - 4;   // in eighths of a turn
-    if (i >= 0 && Math.abs(away(i)) > (guard ? 3.2 : strong ? 2.6 : 1.7)) return;         // he is being sent elsewhere
+    if (i >= 0 && Math.abs(away(i)) > (strong ? fast < 0.2 ? 2.6 : 9 : 1.7)) return;         // he is being sent elsewhere
     // The way taken already holds on a little past its edge.
     let k = old && old.from === from ? EIGHT.indexOf(old.to) : i;
     if (k < 0 || Math.abs(away(k)) > 0.58) k = Math.round(turn) & 7;
@@ -310,25 +310,39 @@ const App = (() => {
     send();
   }, 8);
   {
-    const zone = $("stick"), ring = $("ring"), reach = () => 27 * 100 / likes.feel, DEAD = 7;
-    let finger = null, cx = 0, cy = 0;
+    const zone = $("stick"), ring = $("ring"), REACH = 135, calm = () => 1 - likes.sense / 100;
+    let finger = null, cx = 0, cy = 0, px = 0, py = 0, next = 0, since = 0;
+    // The less sensitive, the further past its edge a way holds on, and the longer a small turn must last to count.
+    // Starting, stopping and turning by more than one place are never kept waiting.
+    const steer = () => {
+      const c = calm(), was = held.stick, now = performance.now(), to = ways(px, py, 35 + 15 * c, was, 0.62 + 0.23 * c);
+      const step = (EIGHT.indexOf(to) - EIGHT.indexOf(was) + 8) % 8;
+      if (to !== next) { next = to; since = now; }
+      if (was && to && (step === 1 || step === 7) && now - since < 90 * c) return;
+      held.stick = to;
+      show();
+    };
+    setInterval(() => { if (finger !== null && next !== held.stick) { steer(); send(); } }, 8);
     $("steer").hidden = setting("steered") === "yes";
     const move = (e) => {
       let x = e.clientX - cx, y = e.clientY - cy;
-      const d = Math.hypot(x, y), REACH = reach();
+      const d = Math.hypot(x, y);
       // Pushed past its reach, the stick comes along, so turning back is quick.
       if (d > REACH) { cx += x * (1 - REACH / d); cy += y * (1 - REACH / d); x *= REACH / d; y *= REACH / d; }
       const b = zone.getBoundingClientRect();
       Object.assign(ring.style, { left: cx - b.left + "px", top: cy - b.top + "px" });
-      held.stick = ways(x, y, DEAD * 100 / likes.feel, held.stick);
-      // The knob clicks into the way it gives, so what shows is what the man does.
+      px = x; py = y;
+      steer();
+    };
+    // The knob clicks into the way it gives.
+    const show = () => {
       const i = EIGHT.indexOf(held.stick), a = i * Math.PI / 4;
       ring.style.setProperty("--x", (i < 0 ? 0 : Math.cos(a) * 34) + "px");
       ring.style.setProperty("--y", (i < 0 ? 0 : Math.sin(a) * 34) + "px");
       if (held.stick && !$("steer").hidden) { $("steer").hidden = true; setting("steered", "yes"); }
       send();
     };
-    const drop = () => { finger = null; held.stick = 0; ring.hidden = true; send(); };
+    const drop = () => { finger = null; held.stick = next = 0; ring.hidden = true; send(); };
     zone.addEventListener("pointerdown", (e) => {
       $("game").classList.remove("keys");
       if (touching(e)) return;
